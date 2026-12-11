@@ -1,0 +1,54 @@
+import AVFoundation
+
+/// أصوات مولّدة بالكود (نفس أصوات الأندرويد).
+final class Sfx {
+    private var players: [SfxKind: [AVAudioPlayer]] = [:]
+    private var next: [SfxKind: Int] = [:]
+    private let rate = 22050
+
+    init() {
+        try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
+        func sq(_ f: Float, _ t: Float) -> Float { sinf(2 * .pi * f * t) >= 0 ? 1 : -1 }
+        func noise() -> Float { Float.random(in: -1...1) }
+        func env(_ t: Float, _ d: Float, _ a: Float) -> Float { clamp01(t / a) * clamp01(1 - t / d) }
+        mk(.laser, 0.18) { t, d in sq(lerp(1900, 320, t / d), t) * env(t, d, 0.003) * 0.35 }
+        mk(.laserFar, 0.18) { t, d in sq(lerp(1500, 280, t / d), t) * env(t, d, 0.003) * 0.18 }
+        mk(.hurt, 0.25) { t, d in (noise() * 0.5 + sinf(2 * .pi * lerp(180, 60, t / d) * t)) * env(t, d, 0.002) * 0.6 }
+        mk(.eliminated, 0.7) { t, d in sq(lerp(400, 70, t / d), t) * env(t, d, 0.01) * 0.35 }
+        mk(.elimination, 0.45) { t, d in sq(t < 0.15 ? 660 : (t < 0.3 ? 880 : 1320), t) * env(t, d, 0.005) * 0.3 }
+        mk(.respawn, 0.5) { t, d in sinf(2 * .pi * lerp(300, 1200, t / d) * t) * env(t, d, 0.02) * 0.4 }
+        mk(.reload, 0.2) { t, _ in (t < 0.05 || (t > 0.12 && t < 0.16) ? noise() : 0) * 0.5 }
+        mk(.reloaded, 0.12) { t, d in sq(1500, t) * env(t, d, 0.002) * 0.25 }
+        mk(.empty, 0.06) { t, d in noise() * env(t, d, 0.001) * 0.4 }
+        mk(.anchor, 0.35) { t, d in sinf(2 * .pi * (t < 0.12 ? 880 : 1320) * t) * env(t, d, 0.005) * 0.45 }
+        mk(.start, 0.6) { t, d in sq(t < 0.2 ? 523 : (t < 0.4 ? 659 : 784), t) * env(t, d, 0.01) * 0.3 }
+        mk(.end, 0.8) { t, d in sq(t < 0.27 ? 784 : (t < 0.54 ? 659 : 523), t) * env(t, d, 0.01) * 0.3 }
+        mk(.click, 0.04) { t, d in sq(2200, t) * env(t, d, 0.001) * 0.2 }
+    }
+
+    private func mk(_ k: SfxKind, _ dur: Float, _ g: (Float, Float) -> Float) {
+        let n = Int(dur * Float(rate))
+        var d = Data()
+        func u32(_ v: UInt32) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 4)) }
+        func u16(_ v: UInt16) { var x = v.littleEndian; d.append(Data(bytes: &x, count: 2)) }
+        d.append(Data("RIFF".utf8)); u32(UInt32(36 + n * 2)); d.append(Data("WAVE".utf8))
+        d.append(Data("fmt ".utf8)); u32(16); u16(1); u16(1); u32(UInt32(rate)); u32(UInt32(rate * 2)); u16(2); u16(16)
+        d.append(Data("data".utf8)); u32(UInt32(n * 2))
+        for i in 0..<n {
+            let v = max(-1, min(1, g(Float(i) / Float(rate), dur)))
+            u16(UInt16(bitPattern: Int16(v * 32000)))
+        }
+        players[k] = (0..<3).compactMap { _ in
+            let p = try? AVAudioPlayer(data: d); p?.prepareToPlay(); return p
+        }
+    }
+
+    func play(_ k: SfxKind) {
+        guard let list = players[k], !list.isEmpty else { return }
+        let i = next[k, default: 0]
+        next[k] = (i + 1) % list.count
+        let p = list[i]; p.currentTime = 0; p.play()
+    }
+}

@@ -1,0 +1,403 @@
+package com.ibraprogram.lasertag
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.os.SystemClock
+import com.google.ar.core.Anchor
+import com.google.ar.core.AugmentedImage
+import com.google.ar.core.AugmentedImageDatabase
+import com.google.ar.core.Config
+import com.google.ar.core.Frame
+import com.google.ar.core.Plane
+import com.google.ar.core.Pose
+import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
+import com.google.ar.core.TrackingState
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+
+enum class AnchorMode { MARKER, MANUAL }
+
+/** معلومات اسم اللاعب فوق راسه (تنرسم بالواجهة). */
+class Label(val x: Float, val y: Float, val name: String, val color: Int, val hp: Int, val alive: Boolean, val respawn: Int, val dist: Float)
+
+/**
+ * يرسم الكاميرا + الأرضيات + الروبوتات + الليزر، ويدير تثبيت الفضاء المشترك والرمي.
+ * برمجة وتطوير ابراهيم الخزرجي
+ */
+class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : GLSurfaceView.Renderer {
+    @Volatile var session: Session? = null
+    @Volatile var game: Game? = null
+
+    private val bg = BackgroundRenderer()
+    private val planes = PlaneRenderer()
+    private val shader = MeshShader()
+    private val fx = FxRenderer()
+    private lateinit var bodyMesh: Mesh
+    private lateinit var detailMesh: Mesh
+
+    private val proj = FloatArray(16); private val view = FloatArray(16); private val vp = FloatArray(16)
+    private val model = FloatArray(16); private val mvp = FloatArray(16)
+    private var width = 1; private var height = 1
+    private var lastTime = 0L
+
+    // ——— حالة تقرأها الواجهة ———
+    @Volatile var tracking = false
+    @Volatile var trackingHint: String? = null
+    @Volatile var hasFloor = false
+    @Volatile var reticleValid = false
+    @Volatile var markerProgress = 0f
+    @Volatile var labels: List<Label> = emptyList()
+    @Volatile var mode = AnchorMode.MARKER
+    @Volatile var manualPlaced = false
+    @Volatile var yawOffset = 0f
+    @Volatile var camYaw = 0f
+    @Volatile var markerSupported = true
+
+    // ——— طلبات من الواجهة ———
+    @Volatile var fireRequested = false
+    @Volatile var confirmRequested = false
+    @Volatile var placeRequested = false
+    @Volatile var reanchorRequested = false
+
+    private var anchor: Anchor? = null
+    private var reticlePose: Pose? = null
+    private var baseYaw = 0f
+    private var stableFrames = 0
+    private var light = 1f
+    private var dbConfigured = false
+    var onAnchored: (() -> Unit)? = null
+
+    // ———————————————————————————— GL
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+        Mesh.invalidateAll()
+        bg.init(); planes.init(); shader.init(); fx.init()
+        buildMeshes()
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        width = w; height = h
+        GLES20.glViewport(0, 0, w, h)
+        session?.setDisplayGeometry(rotation(), w, h)
+    }
+
+    private fun buildMeshes() {
+        val W = 0xFFFFFF
+        val b = MeshBuilder()
+        // جسم كبسولة يطفو تحت الراس
+        b.sphere(V3(0f, -0.42f, 0f), 0.27f, W, 8, 4)
+        b.cylinder(V3(0f, -0.95f, 0f), 0.27f, 0.53f, W, 8)
+        b.sphere(V3(0f, -0.95f, 0f), 0.27f, W, 8, 4)
+        b.sphere(V3(0f, 0f, 0f), 0.2f, W, 8, 5)                          // الراس
+        b.cylinder(V3(-0.08f, 0.17f, 0f), 0.012f, 0.18f, W, 5)              // الهوائي
+        b.sphere(V3(-0.08f, 0.37f, 0f), 0.045f, W, 6, 4)
+        bodyMesh = b.build()
+
+        val d = MeshBuilder()
+        d.box(0f, 0.02f, 0.165f, 0.3f, 0.11f, 0.08f, 0x1E2140)              // الشاشة (الفايزر)
+        d.box(0.07f, 0.035f, 0.21f, 0.06f, 0.025f, 0.01f, 0x7FE8FF)         // لمعة
+        d.box(0.18f, -0.12f, 0.2f, 0.08f, 0.09f, 0.34f, 0x40455F)           // المسدس
+        d.box(0.18f, -0.12f, 0.38f, 0.05f, 0.05f, 0.04f, 0xFFFFFF)          // فوهة
+        d.cylinder(V3(0f, -0.72f, 0f), 0.285f, 0.07f, 0x2A2D4A, 8)          // حزام
+        detailMesh = d.build()
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        val s = session ?: return
+        val g = game
+        val t = SystemClock.elapsedRealtime()
+        val dt = if (lastTime == 0L) 0.016f else ((t - lastTime) / 1000f).coerceIn(0.001f, 0.1f)
+        lastTime = t
+
+        if (bg.textureId != -1) s.setCameraTextureName(bg.textureId)
+        s.setDisplayGeometry(rotation(), width, height)
+        val frame: Frame = try { s.update() } catch (e: Exception) { return }
+        val camera = frame.camera
+        bg.draw(frame)
+
+        tracking = camera.trackingState == TrackingState.TRACKING
+        trackingHint = if (tracking) null else when (camera.trackingFailureReason) {
+            TrackingFailureReason.INSUFFICIENT_LIGHT -> "الإضاءة قليلة — شغّل ضوء الغرفة"
+            TrackingFailureReason.EXCESSIVE_MOTION -> "حرّك الموبايل أبطأ"
+            TrackingFailureReason.INSUFFICIENT_FEATURES -> "وجّه الكاميرا على أرضية أو أثاث فيه تفاصيل"
+            TrackingFailureReason.CAMERA_UNAVAILABLE -> "الكاميرا غير متاحة"
+            else -> "حرّك الموبايل ببطء حتى يتعرف على المكان"
+        }
+        if (!tracking) { g?.tick(); labels = emptyList(); return }
+
+        // إضاءة الغرفة الحقيقية (مكاتب): نحصرها حتى الألوان تبقى واضحة
+        val le = frame.lightEstimate
+        if (le.state == com.google.ar.core.LightEstimate.State.VALID) {
+            val target = (le.pixelIntensity * 2.2f).coerceIn(0.8f, 1.25f)
+            light = lerpF(light, target, 0.05f)
+        }
+
+        camera.getProjectionMatrix(proj, 0, 0.05f, 50f)
+        camera.getViewMatrix(view, 0)
+        Matrix.multiplyMM(vp, 0, proj, 0, view, 0)
+
+        val cp = camera.displayOrientedPose
+        val camPos = V3(cp.tx(), cp.ty(), cp.tz())
+        val z = cp.zAxis
+        val fwd = V3(-z[0], -z[1], -z[2])
+        camYaw = yawOf(V3(fwd.x, 0f, fwd.z))
+
+        val allPlanes = s.getAllTrackables(Plane::class.java)
+        val floorY = findFloor(allPlanes)
+        hasFloor = floorY != null
+
+        if (reanchorRequested) {
+            reanchorRequested = false
+            anchor?.detach(); anchor = null
+            g?.frame = null
+            resetFlow()
+        }
+
+        // ——— الفضاء المشترك ———
+        val a = anchor
+        if (a != null && a.trackingState != TrackingState.STOPPED) {
+            val ap = a.pose
+            val az = ap.zAxis
+            val yaw = yawOf(V3(az[0], 0f, az[2]))
+            g?.frame = SharedFrame(V3(ap.tx(), ap.ty(), ap.tz()), yaw)
+        }
+
+        val f = g?.frame
+        if (g != null && g.inRoom && f == null) {
+            planes.draw(allPlanes, vp)
+            updateAnchorFlow(s, frame, camPos, fwd, floorY)
+        }
+
+        // موقعي بالفضاء المشترك
+        if (g != null && f != null) {
+            g.myShared = f.toShared(camPos)
+            g.mySharedYaw = f.toSharedYaw(camYaw)
+        }
+
+        // الرمي
+        if (fireRequested) {
+            fireRequested = false
+            if (g != null && f != null && g.tryFire()) shoot(g, camPos, fwd, cp)
+        }
+
+        g?.tick()
+
+        // ——— الرسم ———
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        fx.begin()
+        val newLabels = ArrayList<Label>()
+        if (g != null && f != null) {
+            while (true) { val shot = g.shots.poll() ?: break; fx.addShot(shot) }
+            shader.begin()
+            for (p in g.players.values) {
+                if (!p.anchored) { p.hasPose = false; continue }
+                val tw = f.fromShared(p.shared)
+                val ty = f.fromSharedYaw(p.sharedYaw)
+                if (!p.hasPose) { p.world = tw; p.worldYaw = ty; p.hasPose = true }
+                val k = 1f - Math.exp(-14.0 * dt).toFloat()
+                p.world = V3.lerp(p.world, tw, k)
+                p.worldYaw = lerpAngle(p.worldYaw, ty, k)
+                p.flash = (p.flash - dt * 5f).coerceAtLeast(0f)
+
+                val blink = p.protectedNow && (t / 120) % 2 == 0L
+                if (p.alive && !blink) drawAvatar(p, t)
+                fx.ring(V3(p.world.x, f.origin.y + 0.01f, p.world.z), 0.35f, 0.025f,
+                    if (p.alive) Rules.COLORS[p.color] else 0x808080, if (p.alive) 0.9f else 0.4f, camPos)
+
+                val head = p.world + V3(0f, 0.5f, 0f)
+                project(head)?.let { (sx, sy) ->
+                    newLabels.add(Label(sx, sy, p.name, Rules.COLORS[p.color], p.hp, p.alive, p.respawnLeft, (p.world - camPos).len()))
+                }
+            }
+            shader.end()
+        }
+        if (g != null && g.inRoom && f == null) drawReticle(camPos)
+        fx.update(dt, camPos)
+        fx.draw(vp)
+        labels = newLabels
+
+        while (true) { val k = g?.sounds?.poll() ?: break; soundSink?.invoke(k) }
+    }
+
+    var soundSink: ((Sfx.Kind) -> Unit)? = null
+
+    private fun drawAvatar(p: RemotePlayer, t: Long) {
+        val bob = sin(t / 1000.0 * 3.0 + p.color).toFloat() * 0.015f
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, p.world.x, p.world.y + bob, p.world.z)
+        Matrix.rotateM(model, 0, p.worldYaw, 0f, 1f, 0f)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(shader.uMvp, 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(shader.uModel, 1, false, model, 0)
+        GLES20.glUniform1f(shader.uAlpha, 1f)
+        GLES20.glUniform1f(shader.uFlash, p.flash)
+        val c = Rules.COLORS[p.color]
+        GLES20.glUniform3f(shader.uTint, ((c shr 16) and 255) / 255f * light, ((c shr 8) and 255) / 255f * light, (c and 255) / 255f * light)
+        bodyMesh.draw(shader)
+        GLES20.glUniform3f(shader.uTint, light, light, light)
+        detailMesh.draw(shader)
+    }
+
+    private fun shoot(g: Game, camPos: V3, fwd: V3, cp: Pose) {
+        val ray = Ray(camPos, fwd.norm())
+        var best = Rules.RANGE
+        var target: RemotePlayer? = null
+        for (p in g.players.values) {
+            if (!p.hasPose || !p.alive || !p.anchored) continue
+            val th = ray.hitSphere(p.world, 0.26f)
+            val tb = ray.hitCapsule(p.world + V3(0f, -0.42f, 0f), p.world + V3(0f, -0.98f, 0f), 0.33f)
+            val tt = listOfNotNull(th, tb).minOrNull() ?: continue
+            if (tt < best) { best = tt; target = p }
+        }
+        val end = ray.at(best)
+        // الشعاع يطلع من تحت يمين الشاشة شوي (مثل المسدس)
+        val muzzle = cp.transformPoint(floatArrayOf(0.06f, -0.08f, -0.15f))
+        g.afterShot(V3(muzzle[0], muzzle[1], muzzle[2]), end, target)
+    }
+
+    private fun project(p: V3): Pair<Float, Float>? {
+        val v = floatArrayOf(p.x, p.y, p.z, 1f); val o = FloatArray(4)
+        Matrix.multiplyMV(o, 0, vp, 0, v, 0)
+        if (o[3] <= 0.05f) return null
+        val nx = o[0] / o[3]; val ny = o[1] / o[3]
+        if (nx < -1.3f || nx > 1.3f || ny < -1.3f || ny > 1.3f) return null
+        return ((nx + 1f) * 0.5f * width) to ((1f - ny) * 0.5f * height)
+    }
+
+    // ———————————————————————————— التثبيت
+
+    fun resetFlow() {
+        manualPlaced = false; yawOffset = 0f; stableFrames = 0; markerProgress = 0f; reticlePose = null; reticleValid = false
+    }
+
+    private fun findFloor(all: Collection<Plane>): Float? {
+        var y: Float? = null
+        for (p in all) {
+            if (p.trackingState != TrackingState.TRACKING || p.subsumedBy != null) continue
+            if (p.type != Plane.Type.HORIZONTAL_UPWARD_FACING) continue
+            if (p.extentX * p.extentZ < 0.15f) continue
+            val py = p.centerPose.ty()
+            if (y == null || py < y) y = py
+        }
+        return y
+    }
+
+    private fun updateAnchorFlow(s: Session, frame: Frame, camPos: V3, fwd: V3, floorY: Float?) {
+        if (mode == AnchorMode.MARKER) {
+            ensureMarkerDb(s)
+            var img: AugmentedImage? = null
+            for (ai in s.getAllTrackables(AugmentedImage::class.java)) {
+                if (ai.trackingState == TrackingState.TRACKING && ai.trackingMethod == AugmentedImage.TrackingMethod.FULL_TRACKING) { img = ai; break }
+            }
+            if (img == null) {
+                stableFrames = (stableFrames - 2).coerceAtLeast(0)
+                markerProgress = stableFrames / 25f
+                reticleValid = false
+                return
+            }
+            val cp = img.centerPose
+            val up = cp.yAxis
+            var pos = V3(cp.tx(), cp.ty(), cp.tz())
+            val fwdDir: V3
+            if (abs(up[1]) > 0.7f) {
+                val zz = cp.zAxis
+                fwdDir = V3(-zz[0], 0f, -zz[2])          // أعلى العلامة = الأمام
+            } else {
+                fwdDir = V3(up[0], 0f, up[2])             // علامة على الجدار: الأمام = باتجاه الغرفة
+                pos = V3(pos.x, floorY ?: (camPos.y - 1.4f), pos.z)
+            }
+            setReticle(pos, yawOf(fwdDir))
+            stableFrames++
+            markerProgress = clamp01(stableFrames / 25f)
+            if (stableFrames >= 25) confirm(s)
+            return
+        }
+
+        // يدوي
+        if (!manualPlaced) {
+            reticleValid = false
+            val hits = try { frame.hitTest(width / 2f, height / 2f) } catch (_: Exception) { emptyList() }
+            for (h in hits) {
+                val tr = h.trackable
+                if (tr is Plane && tr.type == Plane.Type.HORIZONTAL_UPWARD_FACING && tr.isPoseInPolygon(h.hitPose)) {
+                    baseYaw = camYaw
+                    setReticle(V3(h.hitPose.tx(), h.hitPose.ty(), h.hitPose.tz()), baseYaw)
+                    break
+                }
+            }
+            if (placeRequested) { placeRequested = false; if (reticleValid) { manualPlaced = true; yawOffset = 0f } }
+        } else {
+            val rp = reticlePose
+            if (rp != null) setReticle(V3(rp.tx(), rp.ty(), rp.tz()), baseYaw + yawOffset)
+        }
+        if (confirmRequested) { confirmRequested = false; if (manualPlaced && reticleValid) confirm(s) }
+    }
+
+    private fun setReticle(pos: V3, yaw: Float) {
+        // Pose تدوير حول Y بزاوية yaw: كواتيرنيون (0, sin(a/2), 0, cos(a/2))
+        val r = Math.toRadians(yaw.toDouble()) / 2.0
+        reticlePose = Pose(floatArrayOf(pos.x, pos.y, pos.z), floatArrayOf(0f, sin(r).toFloat(), 0f, cos(r).toFloat()))
+        reticleValid = true
+    }
+
+    private fun confirm(s: Session) {
+        val rp = reticlePose ?: return
+        anchor?.detach()
+        anchor = try { s.createAnchor(rp) } catch (_: Exception) { null }
+        if (anchor == null) return
+        resetFlow()
+        game?.sounds?.add(Sfx.Kind.ANCHOR)
+        onAnchored?.invoke()
+    }
+
+    private fun ensureMarkerDb(s: Session) {
+        if (dbConfigured) return
+        dbConfigured = true
+        try {
+            val bmp = ctx.assets.open("ibra_marker.png").use { BitmapFactory.decodeStream(it) }
+            val db = AugmentedImageDatabase(s)
+            db.addImage("IBRA_MARKER", bmp, 0.20f)
+            val cfg = s.config
+            cfg.augmentedImageDatabase = db
+            s.configure(cfg)
+        } catch (e: Exception) {
+            markerSupported = false
+        }
+    }
+
+    private fun drawReticle(cam: V3) {
+        val rp = reticlePose ?: return
+        if (!reticleValid) return
+        val c = V3(rp.tx(), rp.ty() + 0.005f, rp.tz())
+        fx.ring(c, 0.25f, 0.02f, 0x26D9FF, 1f, cam, 28)
+        val z = rp.zAxis
+        val f = V3(z[0], 0f, z[2]).norm()           // +Z للـ Pose = اتجاه السهم
+        val side = V3(f.z, 0f, -f.x)
+        val tip = c + f * 0.45f
+        fx.line(c - f * 0.15f, tip, 0.03f, 0xFFD233, 1f, cam)
+        fx.line(tip, tip - f * 0.14f + side * 0.12f, 0.03f, 0xFFD233, 1f, cam)
+        fx.line(tip, tip - f * 0.14f - side * 0.12f, 0.03f, 0xFFD233, 1f, cam)
+    }
+
+    /** إعداد جلسة ARCore المناسب للمكاتب. */
+    companion object {
+        fun configure(s: Session) {
+            val cfg = Config(s).apply {
+                planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+                updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+                focusMode = Config.FocusMode.AUTO
+                lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+            }
+            s.configure(cfg)
+        }
+    }
+}
