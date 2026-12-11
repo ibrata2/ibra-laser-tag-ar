@@ -1,4 +1,6 @@
 # ليزر IBRA — IBRA LASER TAG AR 🔫✨
+![ليزر IBRA](art/screenshot.png)
+
 لعبة حرب ليزر جماعية بالواقع المعزز للموبايل (Android + iPhone). كل لاعب يشوف أصدقاءه كروبوتات كرتونية ملونة بنفس مكانهم الحقيقي، ويرمي ليزر من منتصف الكاميرا.
 
 **برمجة وتطوير ابراهيم الخزرجي** — [ibraprogram.netlify.app](https://ibraprogram.netlify.app/) · [Telegram](https://t.me/ibraprogram) · TikTok: ibraprogram
