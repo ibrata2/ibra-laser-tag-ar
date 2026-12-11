@@ -10,21 +10,22 @@ final class Sfx {
         try? AVAudioSession.sharedInstance().setCategory(.ambient, options: [.mixWithOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         func lerp(_ a: Float, _ b: Float, _ t: Float) -> Float { a + (b - a) * t }
-        func sq(_ f: Float, _ t: Float) -> Float { sinf(2 * .pi * f * t) >= 0 ? 1 : -1 }
+        func sq(_ f: Float, _ t: Float) -> Float { sinf(2 * Float.pi * f * t) >= 0 ? Float(1) : Float(-1) }
         func noise() -> Float { Float.random(in: -1...1) }
         func env(_ t: Float, _ d: Float, _ a: Float) -> Float { clamp01(t / a) * clamp01(1 - t / d) }
+        func step3(_ t: Float, _ t1: Float, _ t2: Float, _ a: Float, _ b: Float, _ c: Float) -> Float { t < t1 ? a : (t < t2 ? b : c) }
         mk(.laser, 0.18) { t, d in sq(lerp(1900, 320, t / d), t) * env(t, d, 0.003) * 0.35 }
         mk(.laserFar, 0.18) { t, d in sq(lerp(1500, 280, t / d), t) * env(t, d, 0.003) * 0.18 }
-        mk(.hurt, 0.25) { t, d in (noise() * 0.5 + sinf(2 * .pi * lerp(180, 60, t / d) * t)) * env(t, d, 0.002) * 0.6 }
+        mk(.hurt, 0.25) { t, d in (noise() * 0.5 + sinf(2 * Float.pi * lerp(180, 60, t / d) * t)) * env(t, d, 0.002) * 0.6 }
         mk(.eliminated, 0.7) { t, d in sq(lerp(400, 70, t / d), t) * env(t, d, 0.01) * 0.35 }
-        mk(.elimination, 0.45) { t, d in sq(t < 0.15 ? 660 : (t < 0.3 ? 880 : 1320), t) * env(t, d, 0.005) * 0.3 }
-        mk(.respawn, 0.5) { t, d in sinf(2 * .pi * lerp(300, 1200, t / d) * t) * env(t, d, 0.02) * 0.4 }
-        mk(.reload, 0.2) { t, _ in (t < 0.05 || (t > 0.12 && t < 0.16) ? noise() : 0) * 0.5 }
+        mk(.elimination, 0.45) { t, d in sq(step3(t, 0.15, 0.3, 660, 880, 1320), t) * env(t, d, 0.005) * 0.3 }
+        mk(.respawn, 0.5) { t, d in sinf(2 * Float.pi * lerp(300, 1200, t / d) * t) * env(t, d, 0.02) * 0.4 }
+        mk(.reload, 0.2) { t, _ in (t < 0.05 || (t > 0.12 && t < 0.16) ? noise() : Float(0)) * 0.5 }
         mk(.reloaded, 0.12) { t, d in sq(1500, t) * env(t, d, 0.002) * 0.25 }
         mk(.empty, 0.06) { t, d in noise() * env(t, d, 0.001) * 0.4 }
-        mk(.anchor, 0.35) { t, d in sinf(2 * .pi * (t < 0.12 ? 880 : 1320) * t) * env(t, d, 0.005) * 0.45 }
-        mk(.start, 0.6) { t, d in sq(t < 0.2 ? 523 : (t < 0.4 ? 659 : 784), t) * env(t, d, 0.01) * 0.3 }
-        mk(.end, 0.8) { t, d in sq(t < 0.27 ? 784 : (t < 0.54 ? 659 : 523), t) * env(t, d, 0.01) * 0.3 }
+        mk(.anchor, 0.35) { t, d in sinf(2 * Float.pi * step3(t, 0.12, 9, 880, 1320, 1320) * t) * env(t, d, 0.005) * 0.45 }
+        mk(.start, 0.6) { t, d in sq(step3(t, 0.2, 0.4, 523, 659, 784), t) * env(t, d, 0.01) * 0.3 }
+        mk(.end, 0.8) { t, d in sq(step3(t, 0.27, 0.54, 784, 659, 523), t) * env(t, d, 0.01) * 0.3 }
         mk(.click, 0.04) { t, d in sq(2200, t) * env(t, d, 0.001) * 0.2 }
     }
 

@@ -186,7 +186,9 @@ final class Game {
         guard let f = frame else { return }
         shots.append(LaserShot(from: from, to: to, color: Rules.colors[color], hit: target != nil))
         sounds.append(.laser)
-        pub("fx", ["id": myId, "a": arr(f.toShared(from)), "b": arr(f.toShared(to)), "h": target != nil])
+        var d: [String: Any] = [:]
+        d["id"] = myId; d["a"] = arr(f.toShared(from)); d["b"] = arr(f.toShared(to)); d["h"] = target != nil
+        pub("fx", d)
         if let t = target {
             hitSeq += 1; hitKill = false
             if phase == .playing { pub("hit/" + t.id, ["from": myId]) }
@@ -203,13 +205,19 @@ final class Game {
     private func sendState() {
         guard let m = mqtt, m.connected, inRoom else { return }
         let rs = alive ? 0 : Int(ceil(max(0, respawnAt.timeIntervalSinceNow)))
-        pub("p/" + myId, ["n": myName, "c": color, "p": arr(myShared), "y": (mySharedYaw * 10).rounded() / 10,
-                          "hp": hp, "al": alive, "pr": isProtected, "an": anchored, "k": elims, "t": tags, "d": deaths, "rs": rs])
+        var d: [String: Any] = [:]
+        d["n"] = myName; d["c"] = color; d["p"] = arr(myShared)
+        d["y"] = Double((mySharedYaw * 10).rounded() / 10)
+        d["hp"] = hp; d["al"] = alive; d["pr"] = isProtected; d["an"] = anchored
+        d["k"] = elims; d["t"] = tags; d["d"] = deaths; d["rs"] = rs
+        pub("p/" + myId, d)
     }
 
     func sendRoom() {
         lastRoomSend = Date()
-        pub("room", ["host": myId, "hn": myName, "ph": phase.rawValue, "left": Int(timeLeft * 1000), "r": round], retain: true)
+        var d: [String: Any] = [:]
+        d["host"] = myId; d["hn"] = myName; d["ph"] = phase.rawValue; d["left"] = Int(timeLeft * 1000); d["r"] = round
+        pub("room", d, retain: true)
     }
 
     // ——— استقبال

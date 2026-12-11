@@ -308,10 +308,12 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         let k = 1 - expf(-14 * dt)
         let t = Float(CACurrentMediaTime())
         for (id, p) in g.players {
-            let av = avatars[id] ?? {
-                let n = AvatarNode(color: Rules.colors[p.color]); sceneView.scene.rootNode.addChildNode(n.root); sceneView.scene.rootNode.addChildNode(n.ring)
-                avatars[id] = n; return n
-            }()
+            let av: AvatarNode
+            if let existing = avatars[id] { av = existing } else {
+                av = AvatarNode(color: Rules.colors[p.color])
+                sceneView.scene.rootNode.addChildNode(av.root); sceneView.scene.rootNode.addChildNode(av.ring)
+                avatars[id] = av
+            }
             av.setColor(Rules.colors[p.color])
             guard p.anchored else { av.root.isHidden = true; av.ring.isHidden = true; p.hasPose = false; labelViews[id]?.isHidden = true; continue }
             let tw = f.fromShared(p.shared), ty = p.sharedYaw + f.yaw
@@ -328,7 +330,8 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
             av.ring.opacity = p.alive ? 0.9 : 0.35
 
             // الاسم + الصحة
-            let tag = labelViews[id] ?? { let l = NameTag(); labelsLayer.addSubview(l); labelViews[id] = l; return l }()
+            let tag: NameTag
+            if let existing = labelViews[id] { tag = existing } else { tag = NameTag(); labelsLayer.addSubview(tag); labelViews[id] = tag }
             let head = p.world + V3(0, 0.5, 0)
             let rel = head - camPos
             if rel.dot(fwd) > 0.1 {
@@ -630,7 +633,11 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
     private func refreshEnded(_ g: Game) {
         var rows: [(String, UIColor, Int, Int, Int)] = [(g.myName + " (أنت)", Rules.colors[g.color], g.elims, g.tags, g.deaths)]
         for p in g.players.values { rows.append((p.name, Rules.colors[p.color], p.elims, p.tags, p.deaths)) }
-        rows.sort { a, b in a.2 != b.2 ? a.2 > b.2 : (a.3 != b.3 ? a.3 > b.3 : a.4 < b.4) }
+        rows.sort { (a, b) -> Bool in
+            if a.2 != b.2 { return a.2 > b.2 }
+            if a.3 != b.3 { return a.3 > b.3 }
+            return a.4 < b.4
+        }
         winner.text = "الفائز: \(rows[0].0)"
         scoreTable.arrangedSubviews.forEach { $0.removeFromSuperview() }
         scoreTable.addArrangedSubview(scoreRow("اللاعب", "إقصاء", "إصابات", "موت", UIColor(white: 1, alpha: 0.6), header: true))
@@ -970,6 +977,7 @@ final class AvatarNode {
 
     init(color: UIColor) {
         self.color = color
+        ring = SCNNode(geometry: glowTorus(0.35, 0.012, color))
         team.lightingModel = .lambert; team.diffuse.contents = color
         func mat(_ c: UIColor) -> SCNMaterial { let m = SCNMaterial(); m.lightingModel = .lambert; m.diffuse.contents = c; return m }
         func add(_ g: SCNGeometry, _ m: SCNMaterial, _ p: SCNVector3) { g.firstMaterial = m; let n = SCNNode(geometry: g); n.position = p; root.addChildNode(n) }
@@ -986,7 +994,6 @@ final class AvatarNode {
         add(ant, mat(.darkGray), SCNVector3(-0.08, 0.26, 0))
         let ball = SCNSphere(radius: 0.045); ball.segmentCount = 6
         add(ball, team, SCNVector3(-0.08, 0.37, 0))
-        ring = SCNNode(geometry: glowTorus(0.35, 0.012, color))
     }
 
     func setColor(_ c: UIColor) {
