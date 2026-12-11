@@ -375,7 +375,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         let holder = SCNNode()
         holder.simdPosition = from
         holder.simdLook(at: to, up: simd_float3(0, 1, 0), localFront: simd_float3(0, 1, 0))
-        for (r, c) in [(0.022, s.color.withAlphaComponent(0.55)), (0.006, UIColor.white)] {
+        for (r, c) in [(0.012, s.color.withAlphaComponent(0.55)), (0.004, UIColor.white)] {
             let cyl = SCNCylinder(radius: CGFloat(r), height: CGFloat(len)); cyl.radialSegmentCount = 6
             cyl.firstMaterial = glowMaterial(c)
             let n = SCNNode(geometry: cyl); n.position = SCNVector3(0, len / 2, 0)
@@ -609,7 +609,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         hpBar.progress = f
         hpBar.progressTintColor = f > 0.5 ? GameViewController.lime : (f > 0.25 ? GameViewController.yellow : GameViewController.red)
         hpText.text = "\(g.hp)"
-        scoreText.text = "إقصاء \(g.elims)   •   إصابات \(g.tags)"
+        scoreText.text = "إقصاء \(g.elims) • إصابات \(g.tags)"
         switch g.phase {
         case .lobby: timerText.text = "--:--"; timerText.textColor = .white
         case .countdown: timerText.text = "3:00"
@@ -766,11 +766,11 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         hpBar.trackTintColor = GameViewController.panel2; hpBar.layer.cornerRadius = 5; hpBar.clipsToBounds = true
         hpBar.heightAnchor.constraint(equalToConstant: 12).isActive = true
         hp.addArrangedSubview(hpBar)
-        styleLabel(scoreText, 12, GameViewController.yellow); hp.addArrangedSubview(scoreText)
+        styleLabel(scoreText, 11, GameViewController.yellow); hp.addArrangedSubview(scoreText)
         hp.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(hp)
         let sa = hud.safeAreaLayoutGuide
         NSLayoutConstraint.activate([hp.topAnchor.constraint(equalTo: sa.topAnchor, constant: 10), hp.leadingAnchor.constraint(equalTo: hud.leadingAnchor, constant: 12),
-                                     hp.widthAnchor.constraint(equalToConstant: 180)])
+                                     hp.widthAnchor.constraint(equalToConstant: 126)])
 
         let tc = card(pad: 8)
         styleLabel(timerText, 28, .white); timerText.font = .monospacedDigitSystemFont(ofSize: 28, weight: .heavy)
@@ -778,11 +778,11 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         tc.addArrangedSubview(timerText); tc.addArrangedSubview(roomSmall)
         tc.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(tc)
         NSLayoutConstraint.activate([tc.topAnchor.constraint(equalTo: sa.topAnchor, constant: 10), tc.centerXAnchor.constraint(equalTo: hud.centerXAnchor),
-                                     tc.widthAnchor.constraint(equalToConstant: 104)])
+                                     tc.widthAnchor.constraint(equalToConstant: 94)])
 
         minimap.translatesAutoresizingMaskIntoConstraints = false; minimap.isUserInteractionEnabled = false; hud.addSubview(minimap)
         NSLayoutConstraint.activate([minimap.topAnchor.constraint(equalTo: sa.topAnchor, constant: 10), minimap.trailingAnchor.constraint(equalTo: hud.trailingAnchor, constant: -12),
-                                     minimap.widthAnchor.constraint(equalToConstant: 130), minimap.heightAnchor.constraint(equalToConstant: 130)])
+                                     minimap.widthAnchor.constraint(equalToConstant: 112), minimap.heightAnchor.constraint(equalToConstant: 112)])
 
         styleLabel(practice, 15, GameViewController.cyan); practice.text = "وضع التدريب — بدون ضرر"
         center(practice, in: hud, dy: 90)

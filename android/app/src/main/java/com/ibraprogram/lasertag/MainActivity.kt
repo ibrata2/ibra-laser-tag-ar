@@ -383,7 +383,7 @@ class MainActivity : AppCompatActivity() {
         val f = g.hp / Rules.MAX_HP.toFloat()
         hpBar.progressTintList = android.content.res.ColorStateList.valueOf(if (f > 0.5f) LIME else if (f > 0.25f) YELLOW else RED)
         hpText.text = "${g.hp}"
-        scoreText.text = "إقصاء ${g.elims}   •   إصابات ${g.tags}"
+        scoreText.text = "إقصاء ${g.elims} • إصابات ${g.tags}"
         when (g.phase) {
             Phase.LOBBY -> timerText.text = "--:--"
             Phase.COUNTDOWN -> timerText.text = "3:00"
@@ -572,17 +572,17 @@ class MainActivity : AppCompatActivity() {
         hp.addView(hpRow)
         hpBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = Rules.MAX_HP; progress = Rules.MAX_HP }
         hp.addView(hpBar, lp(h = 14, top = 4))
-        scoreText = text("", 12f, YELLOW); hp.addView(scoreText, lp(top = 4))
-        f.addView(hp, FrameLayout.LayoutParams(px(190), -2, Gravity.TOP or Gravity.START).apply { setMargins(px(12), px(14), px(12), 0) })
+        scoreText = text("", 11f, YELLOW); hp.addView(scoreText, lp(top = 4))
+        f.addView(hp, FrameLayout.LayoutParams(px(126), -2, Gravity.TOP or Gravity.START).apply { setMargins(px(12), px(14), px(12), 0) })
 
         // الوقت
         val tc = card(px(8))
-        timerText = text("3:00", 28f, Color.WHITE); tc.addView(timerText)
+        timerText = text("3:00", 26f, Color.WHITE); tc.addView(timerText)
         roomSmall = text("", 11f, 0x99FFFFFF.toInt()); tc.addView(roomSmall)
-        f.addView(tc, FrameLayout.LayoutParams(px(104), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(14) })
+        f.addView(tc, FrameLayout.LayoutParams(px(94), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(14) })
 
         // الرادار
-        f.addView(MiniMapView(this) { game }, FrameLayout.LayoutParams(px(130), px(130), Gravity.TOP or Gravity.END).apply { setMargins(px(12), px(14), px(12), 0) })
+        f.addView(MiniMapView(this) { game }, FrameLayout.LayoutParams(px(112), px(112), Gravity.TOP or Gravity.END).apply { setMargins(px(12), px(14), px(12), 0) })
 
         practice = text("وضع التدريب — بدون ضرر", 15f, CYAN).apply { setShadowLayer(8f, 0f, 0f, INK) }
         f.addView(practice, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { topMargin = px(90) })

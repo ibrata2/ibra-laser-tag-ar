@@ -107,7 +107,7 @@ class FxRenderer {
             b.t += dt / 0.16f
             if (b.t >= 1f) { it.remove(); continue }
             val a = 1f - b.t
-            line(b.from, b.to, lerpF(0.008f, 0.05f, a), b.color, a, cam)
+            line(b.from, b.to, lerpF(0.004f, 0.02f, a), b.color, a, cam)
         }
         val si = sparks.iterator()
         while (si.hasNext()) {
