@@ -61,8 +61,12 @@ enum Rules {
     static let respawn: TimeInterval = 3, protect: TimeInterval = 1.5, round: TimeInterval = 180, countdown: TimeInterval = 3
     static let reload: TimeInterval = 1.5, fireGap: TimeInterval = 0.25, sendGap: TimeInterval = 0.08
     static let range: Float = 10
-    static let colors: [UIColor] = [0xFF404C, 0x26D9FF, 0xB4FF3B, 0xFFD233, 0xFF4DBF, 0xFF8C26, 0x9966FF, 0xF2F2F2].map {
-        UIColor(red: CGFloat(($0 >> 16) & 255) / 255, green: CGFloat(($0 >> 8) & 255) / 255, blue: CGFloat($0 & 255) / 255, alpha: 1)
+    static let hexColors: [Int] = [0xFF404C, 0x26D9FF, 0xB4FF3B, 0xFFD233, 0xFF4DBF, 0xFF8C26, 0x9966FF, 0xF2F2F2]
+    static let colors: [UIColor] = hexColors.map { (h: Int) -> UIColor in
+        let r = CGFloat((h >> 16) & 255) / 255.0
+        let g = CGFloat((h >> 8) & 255) / 255.0
+        let b = CGFloat(h & 255) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1)
     }
 }
 
