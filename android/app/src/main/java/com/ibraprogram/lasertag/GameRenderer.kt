@@ -41,6 +41,13 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
     private val fx = FxRenderer()
     private lateinit var bodyMesh: Mesh
     private lateinit var detailMesh: Mesh
+    private lateinit var weaponMeshes: List<Mesh>
+    private lateinit var ammoMesh: Mesh
+    private lateinit var healthMesh: Mesh
+    private lateinit var shopMesh: Mesh
+    private val fpModel = FloatArray(16); private val camMat = FloatArray(16); private val tmp = FloatArray(16)
+    private var recoil = 0f
+    private var lastShotSeq = 0
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val vp = FloatArray(16)
     private val model = FloatArray(16); private val mvp = FloatArray(16)
@@ -65,6 +72,7 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
     @Volatile var confirmRequested = false
     @Volatile var placeRequested = false
     @Volatile var reanchorRequested = false
+    @Volatile var placeShopRequested = false
 
     private var anchor: Anchor? = null
     private var reticlePose: Pose? = null
@@ -104,10 +112,30 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         val d = MeshBuilder()
         d.box(0f, 0.02f, 0.165f, 0.3f, 0.11f, 0.08f, 0x1E2140)              // الشاشة (الفايزر)
         d.box(0.07f, 0.035f, 0.21f, 0.06f, 0.025f, 0.01f, 0x7FE8FF)         // لمعة
-        d.box(0.18f, -0.12f, 0.2f, 0.08f, 0.09f, 0.34f, 0x40455F)           // المسدس
-        d.box(0.18f, -0.12f, 0.38f, 0.05f, 0.05f, 0.04f, 0xFFFFFF)          // فوهة
         d.cylinder(V3(0f, -0.72f, 0f), 0.285f, 0.07f, 0x2A2D4A, 8)          // حزام
         detailMesh = d.build()
+
+        weaponMeshes = Weapons.ALL.map { w -> MeshBuilder().also { w.build(it) }.build() }
+
+        ammoMesh = MeshBuilder().apply {
+            box(0f, 0f, 0f, 0.22f, 0.14f, 0.14f, 0x4A5530, 0x5E6B3C)
+            box(0f, 0f, 0f, 0.225f, 0.03f, 0.145f, 0xFFD233)
+            for (i in -1..1) cylinder(V3(i * 0.05f, 0.07f, 0f), 0.012f, 0.05f, 0xD4A637, 6)
+        }.build()
+        healthMesh = MeshBuilder().apply {
+            box(0f, 0f, 0f, 0.2f, 0.16f, 0.14f, 0xF5F5F5)
+            box(0f, 0f, 0.072f, 0.12f, 0.035f, 0.01f, 0xFF404C); box(0f, 0f, 0.072f, 0.035f, 0.12f, 0.01f, 0xFF404C)
+            box(0f, 0f, -0.072f, 0.12f, 0.035f, 0.01f, 0xFF404C); box(0f, 0f, -0.072f, 0.035f, 0.12f, 0.01f, 0xFF404C)
+        }.build()
+        shopMesh = MeshBuilder().apply {
+            box(0f, 0f, 0f, 0.7f, 0.5f, 0.08f, 0x1E2140)                     // اللوحة
+            box(0f, 0f, 0.045f, 0.62f, 0.4f, 0.01f, 0x26D9FF)                 // الشاشة
+            box(0f, 0.3f, 0.02f, 0.72f, 0.1f, 0.1f, 0xFFD233)                 // اللافتة
+            box(-0.18f, -0.02f, 0.06f, 0.12f, 0.08f, 0.05f, 0x4A5530)         // ذخيرة
+            box(0f, -0.02f, 0.06f, 0.12f, 0.1f, 0.05f, 0x2E9BFF)              // درع
+            box(0.18f, -0.02f, 0.06f, 0.1f, 0.1f, 0.05f, 0xF5F5F5)            // صحة
+            box(0.18f, -0.02f, 0.088f, 0.06f, 0.018f, 0.005f, 0xFF404C); box(0.18f, -0.02f, 0.088f, 0.018f, 0.06f, 0.005f, 0xFF404C)
+        }.build()
     }
 
     override fun onDrawFrame(gl: GL10?) {
@@ -178,9 +206,29 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         }
 
         // موقعي بالفضاء المشترك
+        if (g != null) g.camWorld = camPos
         if (g != null && f != null) {
             g.myShared = f.toShared(camPos)
             g.mySharedYaw = f.toSharedYaw(camYaw)
+        }
+
+        // وضع متجر الحايط حيث تأشر الكاميرا
+        if (placeShopRequested) {
+            placeShopRequested = false
+            if (g != null && f != null) {
+                var pos: V3? = null
+                val hits = try { frame.hitTest(width / 2f, height / 2f) } catch (_: Exception) { emptyList() }
+                for (h in hits) {
+                    val tr = h.trackable
+                    if (tr is Plane && tr.type == Plane.Type.VERTICAL) {
+                        val hp = h.hitPose; val n = hp.yAxis
+                        pos = V3(hp.tx() + n[0] * 0.05f, hp.ty(), hp.tz() + n[2] * 0.05f); break
+                    }
+                }
+                if (pos == null) pos = camPos + V3(fwd.x, 0f, fwd.z).norm() * 1.2f + V3(0f, -0.25f, 0f)
+                val sp = f.toShared(pos)
+                g.placeShop(sp, yawOf(V3(g.myShared.x - sp.x, 0f, g.myShared.z - sp.z)))
+            }
         }
 
         // الرمي
@@ -211,11 +259,32 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
                 val blink = p.protectedNow && (t / 120) % 2 == 0L
                 if (p.alive && !blink) drawAvatar(p, t)
                 fx.ring(V3(p.world.x, f.origin.y + 0.01f, p.world.z), 0.35f, 0.025f,
-                    if (p.alive) Rules.COLORS[p.color] else 0x808080, if (p.alive) 0.9f else 0.4f, camPos)
+                    if (p.alive) g.colorOf(p) else 0x808080, if (p.alive) 0.9f else 0.4f, camPos)
 
                 val head = p.world + V3(0f, 0.5f, 0f)
                 project(head)?.let { (sx, sy) ->
-                    newLabels.add(Label(sx, sy, p.name, Rules.COLORS[p.color], p.hp, p.alive, p.respawnLeft, (p.world - camPos).len()))
+                    newLabels.add(Label(sx, sy, p.name, g.colorOf(p), p.hp, p.alive, p.respawnLeft, (p.world - camPos).len()))
+                }
+            }
+
+            // الأغراض على الأرض
+            val spin = (t % 4000L) / 4000f * 360f
+            for (it in g.items.values) {
+                val bob = sin(t / 400.0 + it.id).toFloat() * 0.03f
+                val wpos = f.fromShared(V3(it.x, 0.28f + bob, it.z))
+                val mesh = when (it.type) { 0 -> ammoMesh; 1 -> healthMesh; else -> weaponMeshes.getOrNull(it.weapon) ?: ammoMesh }
+                drawMesh(mesh, wpos, spin, if (it.type == 2) 1.3f else 1f, 0.15f * (0.5f + 0.5f * sin(t / 250.0).toFloat()))
+                val rc = when (it.type) { 0 -> 0xFFD233; 1 -> 0xB4FF3B; else -> 0x26D9FF }
+                fx.ring(V3(wpos.x, f.origin.y + 0.012f, wpos.z), 0.22f, 0.02f, rc, 0.9f, camPos, 16)
+                fx.line(V3(wpos.x, f.origin.y + 0.01f, wpos.z), V3(wpos.x, f.origin.y + 0.6f, wpos.z), 0.05f, rc, 0.25f, camPos)
+            }
+
+            // متجر الحايط
+            g.shop?.let { sh ->
+                val wpos = f.fromShared(sh)
+                drawMesh(shopMesh, wpos, f.fromSharedYaw(g.shopYaw), 1f, if (g.nearShop) 0.12f else 0f)
+                project(wpos + V3(0f, 0.45f, 0f))?.let { (sx, sy) ->
+                    newLabels.add(Label(sx, sy, "متجر الحايط", 0xFFFFD233.toInt(), -1, true, 0, (wpos - camPos).len()))
                 }
             }
             shader.end()
@@ -223,12 +292,58 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         if (g != null && g.inRoom && f == null) drawReticle(camPos)
         fx.update(dt, camPos)
         fx.draw(vp)
+
+        // سلاحي بيدي (منظور الشخص الأول) — فوق كل شي
+        if (g != null && f != null && g.alive && g.phase != Phase.ENDED) {
+            val wm = weaponMeshes.getOrNull(g.weapon)
+            if (wm != null) {
+                if (g.shotSeq != lastShotSeq) { lastShotSeq = g.shotSeq; recoil = 1f }
+                recoil = (recoil - dt * 7f).coerceAtLeast(0f)
+                GLES20.glClear(GLES20.GL_DEPTH_BUFFER_BIT)
+                shader.begin()
+                fpMatrix(cp, g.reloading)
+                Matrix.multiplyMM(mvp, 0, vp, 0, fpModel, 0)
+                GLES20.glUniformMatrix4fv(shader.uMvp, 1, false, mvp, 0)
+                GLES20.glUniformMatrix4fv(shader.uModel, 1, false, fpModel, 0)
+                GLES20.glUniform1f(shader.uAlpha, 1f)
+                GLES20.glUniform1f(shader.uFlash, recoil * 0.25f)
+                GLES20.glUniform3f(shader.uTint, light, light, light)
+                wm.draw(shader)
+                shader.end()
+            }
+        }
         labels = newLabels
 
         while (true) { val k = g?.sounds?.poll() ?: break; soundSink?.invoke(k) }
     }
 
     var soundSink: ((Sfx.Kind) -> Unit)? = null
+
+    /** مصفوفة السلاح أمام الكاميرا (تحت يمين) مع ارتداد الطلقة وحركة التعبئة. */
+    private fun fpMatrix(cp: Pose, reloading: Boolean) {
+        cp.toMatrix(camMat, 0)
+        Matrix.setIdentityM(tmp, 0)
+        val dip = if (reloading) 0.06f else 0f
+        Matrix.translateM(tmp, 0, 0.12f, -0.15f - dip, -0.30f + recoil * 0.045f)
+        Matrix.rotateM(tmp, 0, recoil * 9f + (if (reloading) -25f else 0f), 1f, 0f, 0f)
+        Matrix.rotateM(tmp, 0, 180f, 0f, 1f, 0f)
+        Matrix.scaleM(tmp, 0, 0.72f, 0.72f, 0.72f)
+        Matrix.multiplyMM(fpModel, 0, camMat, 0, tmp, 0)
+    }
+
+    private fun drawMesh(mesh: Mesh, pos: V3, yaw: Float, scale: Float, flash: Float) {
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, pos.x, pos.y, pos.z)
+        Matrix.rotateM(model, 0, yaw, 0f, 1f, 0f)
+        Matrix.scaleM(model, 0, scale, scale, scale)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        GLES20.glUniformMatrix4fv(shader.uMvp, 1, false, mvp, 0)
+        GLES20.glUniformMatrix4fv(shader.uModel, 1, false, model, 0)
+        GLES20.glUniform1f(shader.uAlpha, 1f)
+        GLES20.glUniform1f(shader.uFlash, flash)
+        GLES20.glUniform3f(shader.uTint, light, light, light)
+        mesh.draw(shader)
+    }
 
     private fun drawAvatar(p: RemotePlayer, t: Long) {
         val bob = sin(t / 1000.0 * 3.0 + p.color).toFloat() * 0.015f
@@ -240,11 +355,21 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         GLES20.glUniformMatrix4fv(shader.uModel, 1, false, model, 0)
         GLES20.glUniform1f(shader.uAlpha, 1f)
         GLES20.glUniform1f(shader.uFlash, p.flash)
-        val c = Rules.COLORS[p.color]
+        val c = game?.colorOf(p) ?: Rules.COLORS[p.color]
         GLES20.glUniform3f(shader.uTint, ((c shr 16) and 255) / 255f * light, ((c shr 8) and 255) / 255f * light, (c and 255) / 255f * light)
         bodyMesh.draw(shader)
         GLES20.glUniform3f(shader.uTint, light, light, light)
         detailMesh.draw(shader)
+        // سلاحه بيده
+        weaponMeshes.getOrNull(p.weapon)?.let { wm ->
+            Matrix.translateM(model, 0, Game.GUN_OFFSET.x, Game.GUN_OFFSET.y, Game.GUN_OFFSET.z)
+            Matrix.scaleM(model, 0, Game.GUN_SCALE, Game.GUN_SCALE, Game.GUN_SCALE)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(shader.uMvp, 1, false, mvp, 0)
+            GLES20.glUniformMatrix4fv(shader.uModel, 1, false, model, 0)
+            GLES20.glUniform1f(shader.uFlash, 0f)
+            wm.draw(shader)
+        }
     }
 
     private fun shoot(g: Game, camPos: V3, fwd: V3, cp: Pose) {
@@ -259,9 +384,12 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
             if (tt < best) { best = tt; target = p }
         }
         val end = ray.at(best)
-        // الشعاع يطلع من تحت يمين الشاشة شوي (مثل المسدس)
-        val muzzle = cp.transformPoint(floatArrayOf(0.06f, -0.08f, -0.15f))
-        g.afterShot(V3(muzzle[0], muzzle[1], muzzle[2]), end, target)
+        // الطلقة تطلع من فوهة السلاح اللي بيدك
+        val m = Weapons.of(g.weapon)?.muzzle ?: V3(0f, 0f, 0.3f)
+        fpMatrix(cp, false)
+        val o = FloatArray(4)
+        Matrix.multiplyMV(o, 0, fpModel, 0, floatArrayOf(m.x, m.y, m.z, 1f), 0)
+        g.afterShot(V3(o[0], o[1], o[2]), end, target)
     }
 
     private fun project(p: V3): Pair<Float, Float>? {

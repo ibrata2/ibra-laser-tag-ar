@@ -130,6 +130,25 @@ class MainActivity : AppCompatActivity() {
     private var lastHurt = 0
     private var lastHit = 0
 
+    // جديد: الأسلحة والمودات والمتجر
+    private lateinit var picker: View
+    private val weaponBtns = ArrayList<Button>()
+    private lateinit var weaponName: TextView
+    private lateinit var walletText: TextView
+    private lateinit var shopPanel: View
+    private lateinit var lobbyInfo: TextView
+    private lateinit var matchRow: View
+    private lateinit var modeFfa: Button
+    private lateinit var modeTeams: Button
+    private lateinit var weaponRow: View
+    private lateinit var wOwn: Button
+    private lateinit var wFloor: Button
+    private lateinit var botRow: View
+    private lateinit var botText: TextView
+    private lateinit var shopBtn: Button
+    private lateinit var teamBtn: Button
+    private val prefs get() = getSharedPreferences("ibra", MODE_PRIVATE)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -216,6 +235,20 @@ class MainActivity : AppCompatActivity() {
         (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(window.decorView.windowToken, 0)
     }
 
+    private fun startSolo() {
+        if (connecting || game != null) return
+        hideKeyboard()
+        val g = Game(myId, cleanName()).apply {
+            offline = true; isHost = true; hostId = myId; inRoom = true
+            chosenWeapon = prefs.getInt("weapon", 4); color = 0
+            botCount = prefs.getInt("bots", 4)
+            resetLobby()
+        }
+        game = g
+        renderer.resetFlow()
+        renderer.game = g
+    }
+
     private fun createRoom() {
         if (connecting) return
         hideKeyboard()
@@ -266,6 +299,8 @@ class MainActivity : AppCompatActivity() {
     private fun openRoom(code: String, name: String): Pair<Game?, Boolean> {
         val g = Game(myId, name)
         g.code = code
+        g.chosenWeapon = prefs.getInt("weapon", 4)
+        g.resetLobby()
         val roomSeen = java.util.concurrent.atomic.AtomicBoolean(false)
         val m = Mqtt("ibralt-$myId-${Random.nextInt(1000)}", g.base + "bye", myId.toByteArray(),
             onMessage = { t, p, _ ->
@@ -296,6 +331,7 @@ class MainActivity : AppCompatActivity() {
         game = null
         renderer.game = null
         renderer.reanchorRequested = true
+        if (g.offline) return
         val m = g.mqtt
         thread {
             try {
@@ -324,7 +360,8 @@ class MainActivity : AppCompatActivity() {
         val anchored = inRoom && g!!.anchored
         if (g != null && g.roomClosed) { toast("المضيف سكّر الغرفة", RED); leaveRoom(false); return }
 
-        show(menu, !inRoom && !connecting && about.visibility != View.VISIBLE)
+        show(menu, !inRoom && !connecting && about.visibility != View.VISIBLE && picker.visibility != View.VISIBLE)
+        show(shopPanel, anchored && g!!.nearShop && g.phase != Phase.ENDED && g.phase != Phase.LOBBY)
         show(connectingPanel, connecting)
         show(anchoring, inRoom && !anchored)
         show(lobby, anchored && g!!.phase == Phase.LOBBY)
@@ -344,7 +381,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAnchoring(g: Game) {
-        anchorCode.text = "كود الغرفة: ${g.code}"
+        anchorCode.text = if (g.offline) "لعب فردي" else "كود الغرفة: ${g.code}"
         val manual = renderer.mode == AnchorMode.MANUAL
         styleToggle(modeManual, manual); styleToggle(modeMarker, !manual)
         anchorWarn.text = renderer.trackingHint ?: if (!renderer.hasFloor) "حرّك الموبايل ببطء على الأرضية حتى يتعرف عليها" else ""
@@ -366,16 +403,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshLobby(g: Game) {
-        lobbyTitle.text = "اللوبي — كود الغرفة: ${g.code}"
+        lobbyTitle.text = if (g.offline) "لعب فردي ضد الروبوتات" else "اللوبي — كود الغرفة: ${g.code}"
         show(startBtn, g.isHost); show(lobbyWait, !g.isHost)
+        show(matchRow, g.isHost && !g.offline); show(weaponRow, g.isHost); show(botRow, g.offline)
+        show(shopBtn, g.isHost); show(teamBtn, g.teamsMode && !g.offline)
+        styleToggle(modeFfa, !g.teamsMode); styleToggle(modeTeams, g.teamsMode)
+        styleToggle(wOwn, !g.floorWeapons); styleToggle(wFloor, g.floorWeapons)
+        botText.text = "عدد الروبوتات: ${g.botCount}"
+        val w = Weapons.of(g.chosenWeapon)
+        lobbyInfo.text = (if (g.teamsMode) "فرق" else "ضد الكل") + "  •  " + (if (g.floorWeapons) "الأسلحة على الأرض" else "سلاحك معك") +
+            "\nسلاحك: ${w?.name ?: "-"}" + (if (g.shop == null) "  •  المتجر: فوك نقطة التثبيت" else "  •  المتجر: منحط ✓")
         lobbyList.removeAllViews()
+        if (g.offline) return
         fun row(name: String, color: Int, tag: String, ready: Boolean) {
-            lobbyList.addView(text("•  $name$tag  —  ${if (ready) "جاهز" else "يثبت المكان..."}", 17f, color).apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL; setPadding(0, (4 * dp).toInt(), 0, (4 * dp).toInt())
+            lobbyList.addView(text("•  $name$tag  —  ${if (ready) "جاهز" else "يثبت المكان..."}", 16f, color).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL; setPadding(0, (3 * dp).toInt(), 0, (3 * dp).toInt())
             })
         }
-        row(g.myName, Rules.COLORS[g.color], (if (g.isHost) "  (المضيف)" else "") + "  (أنت)", true)
-        for (p in g.players.values) row(p.name, Rules.COLORS[p.color], if (p.id == g.hostId) "  (المضيف)" else "", p.anchored)
+        row(g.myName, g.myColor, (if (g.isHost) "  (المضيف)" else "") + "  (أنت)", true)
+        for (p in g.players.values) row(p.name, g.colorOf(p), if (p.id == g.hostId) "  (المضيف)" else "", p.anchored)
+        lobbyList.addView(text("${g.players.size + 1} / ${Rules.MAX_PLAYERS} لاعب", 12f, 0x88FFFFFF.toInt()))
     }
 
     private fun refreshHud(g: Game) {
@@ -394,8 +441,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         roomSmall.text = g.code
-        ammoText.text = if (g.reloading) "..." else "${g.ammo}/${Rules.MAG}"
+        val res = if (g.reserve >= 999) "∞" else "${g.reserve}"
+        ammoText.text = if (g.weapon < 0) "—" else if (g.reloading) "..." else "${g.ammo} | $res"
         ammoText.setTextColor(if (g.ammo <= 3) RED else Color.WHITE)
+        weaponName.text = Weapons.of(g.weapon)?.name ?: "بدون سلاح"
+        walletText.text = "رصيد ${g.coins}" + (if (g.armor > 0) "  •  درع ${g.armor}" else "")
         reloadBar.progress = if (g.reloading) (100 - (g.reloadEnd - g.now) * 100 / Rules.RELOAD_MS).toInt() else 0
         fireBtn.alpha = if (g.canFire && !g.reloading) 1f else 0.45f
         show(countdown, g.phase == Phase.COUNTDOWN)
@@ -408,10 +458,18 @@ class MainActivity : AppCompatActivity() {
     private fun refreshEnded(g: Game) {
         data class Row(val name: String, val color: Int, val k: Int, val t: Int, val d: Int)
         val rows = ArrayList<Row>()
-        rows.add(Row(g.myName + " (أنت)", Rules.COLORS[g.color], g.elims, g.tags, g.deaths))
-        for (p in g.players.values) rows.add(Row(p.name, Rules.COLORS[p.color], p.elims, p.tags, p.deaths))
+        rows.add(Row(g.myName + " (أنت)", g.myColor, g.elims, g.tags, g.deaths))
+        for (p in g.players.values) rows.add(Row(p.name, g.colorOf(p), p.elims, p.tags, p.deaths))
         rows.sortWith(compareByDescending<Row> { it.k }.thenByDescending { it.t }.thenBy { it.d })
-        winner.text = "الفائز: ${rows.first().name}"
+        if (g.teamsMode) {
+            var r = if (g.team == 0) g.elims else 0; var b = if (g.team == 1) g.elims else 0
+            for (p in g.players.values) if (p.team == 0) r += p.elims else b += p.elims
+            winner.text = if (r == b) "تعادل! $r — $b" else "فاز ${Rules.TEAM_NAMES[if (r > b) 0 else 1]}  ($r — $b)"
+            winner.setTextColor(if (r == b) YELLOW else Rules.TEAM_COLORS[if (r > b) 0 else 1])
+        } else {
+            winner.text = "الفائز: ${rows.first().name}"
+            winner.setTextColor(YELLOW)
+        }
         scoreTable.removeAllViews()
         scoreTable.addView(scoreRow("اللاعب", "إقصاء", "إصابات", "موت", 0x99FFFFFF.toInt(), true))
         rows.forEachIndexed { i, r -> scoreTable.addView(scoreRow("${i + 1}. ${r.name}", "${r.k}", "${r.t}", "${r.d}", r.color, false)) }
@@ -451,6 +509,9 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
         }
         root.addView(connectingPanel, match())
+        shopPanel = buildShopPanel()
+        root.addView(shopPanel, FrameLayout.LayoutParams(px(230), -2, Gravity.CENTER).apply { topMargin = px(170) })
+        picker = buildPicker(); root.addView(picker, match())
         about = buildAbout(); root.addView(about, match())
 
         toastBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
@@ -460,7 +521,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(0xEE05061A.toInt()); visibility = View.GONE; setPadding(px(24), px(24), px(24), px(24))
         }
         root.addView(fatal, match())
-        listOf(connectingPanel, anchoring, lobby, hud, ended, about).forEach { it.visibility = View.GONE }
+        listOf(connectingPanel, anchoring, lobby, hud, ended, about, picker, shopPanel).forEach { it.visibility = View.GONE }
         return root
     }
 
@@ -486,12 +547,14 @@ class MainActivity : AppCompatActivity() {
             setText(getSharedPreferences("ibra", MODE_PRIVATE).getString("name", ""))
         }
         col.addView(nameInput, lp(h = 56, top = 6))
-        col.addView(button("إنشاء غرفة جديدة", MAGENTA, Color.WHITE) { createRoom() }, lp(h = 60, top = 16))
+        col.addView(button("لعب فردي ضد الروبوتات", LIME, INK) { startSolo() }, lp(h = 58, top = 16))
+        col.addView(button("إنشاء غرفة أونلاين", MAGENTA, Color.WHITE) { createRoom() }, lp(h = 58, top = 10))
         col.addView(text("— أو انضم بكود الغرفة —", 13f, 0x88FFFFFF.toInt()), lp(top = 18))
         codeInput = input("0000", InputType.TYPE_CLASS_NUMBER, 4)
         col.addView(codeInput, lp(h = 56, top = 8))
         col.addView(button("انضمام", CYAN, INK) { joinRoom() }, lp(h = 58, top = 10))
-        col.addView(button("حول", PANEL2, Color.WHITE) { about.visibility = View.VISIBLE }, lp(h = 48, top = 18))
+        col.addView(button("اختيار السلاح", GOLD, INK) { showPicker() }, lp(h = 52, top = 18))
+        col.addView(button("حول", PANEL2, Color.WHITE) { about.visibility = View.VISIBLE }, lp(h = 48, top = 10))
         return sv
     }
 
@@ -548,18 +611,82 @@ class MainActivity : AppCompatActivity() {
     private fun buildLobby(): View {
         val f = FrameLayout(this)
         val c = card()
-        lobbyTitle = text("", 21f, YELLOW); c.addView(lobbyTitle)
-        c.addView(text("خلي أصدقاءك يدخلون نفس الكود ويثبتون نفس المكان", 13f, 0xAAFFFFFF.toInt()), lp(top = 2))
-        lobbyList = column(0); c.addView(lobbyList, lp(top = 8))
+        lobbyTitle = text("", 20f, YELLOW); c.addView(lobbyTitle)
+        lobbyInfo = text("", 13f, 0xCCFFFFFF.toInt()); c.addView(lobbyInfo, lp(top = 2))
+        fun pair(a: Button, b: Button): View = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(a, LinearLayout.LayoutParams(0, px(42), 1f).apply { marginEnd = px(5) })
+            addView(b, LinearLayout.LayoutParams(0, px(42), 1f).apply { marginStart = px(5) })
+        }
+        modeFfa = button("ضد الكل", PANEL2, Color.WHITE, 14f) { game?.let { it.hostSetModes(false, it.floorWeapons) } }
+        modeTeams = button("فريقين", PANEL2, Color.WHITE, 14f) { game?.let { it.hostSetModes(true, it.floorWeapons) } }
+        matchRow = pair(modeFfa, modeTeams); c.addView(matchRow, lp(top = 8))
+        wOwn = button("سلاحك معك", PANEL2, Color.WHITE, 14f) { game?.let { it.hostSetModes(it.teamsMode, false) } }
+        wFloor = button("الأسلحة على الأرض", PANEL2, Color.WHITE, 14f) { game?.let { it.hostSetModes(it.teamsMode, true) } }
+        weaponRow = pair(wOwn, wFloor); c.addView(weaponRow, lp(top = 6))
+        val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        br.addView(button("−", PANEL2, Color.WHITE, 20f) { game?.let { it.botCount = (it.botCount - 1).coerceAtLeast(1); prefs.edit().putInt("bots", it.botCount).apply() } }, LinearLayout.LayoutParams(px(52), px(42)))
+        botText = text("", 15f, Color.WHITE); br.addView(botText, LinearLayout.LayoutParams(0, -2, 1f))
+        br.addView(button("+", PANEL2, Color.WHITE, 20f) { game?.let { it.botCount = (it.botCount + 1).coerceAtMost(8); prefs.edit().putInt("bots", it.botCount).apply() } }, LinearLayout.LayoutParams(px(52), px(42)))
+        botRow = br; c.addView(botRow, lp(top = 6))
+        shopBtn = button("ضع متجر الحايط حيث تأشر", GOLD, INK, 14f) { renderer.placeShopRequested = true }
+        teamBtn = button("بدّل فريقي", PANEL2, Color.WHITE, 14f) { game?.switchTeam() }
+        c.addView(pair(shopBtn, button("اختيار السلاح", PANEL2, Color.WHITE, 14f) { showPicker() }), lp(top = 6))
+        c.addView(teamBtn, lp(h = 42, top = 6))
+        lobbyList = column(0); c.addView(lobbyList, lp(top = 6))
         startBtn = button("ابدأ الجولة (3 دقائق)", LIME, INK) { game?.hostStartRound() }
-        c.addView(startBtn, lp(h = 56, top = 8))
+        c.addView(startBtn, lp(h = 54, top = 8))
         lobbyWait = text("بانتظار المضيف يبدأ الجولة...", 16f, CYAN); c.addView(lobbyWait, lp(top = 8))
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button("خروج", RED, Color.WHITE, 14f) { leaveRoom() }, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
-        row.addView(button("إعادة تثبيت المكان", PANEL2, Color.WHITE, 14f) { renderer.reanchorRequested = true }, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginStart = px(6) })
+        row.addView(button("خروج", RED, Color.WHITE, 14f) { leaveRoom() }, LinearLayout.LayoutParams(0, px(42), 1f).apply { marginEnd = px(6) })
+        row.addView(button("إعادة تثبيت المكان", PANEL2, Color.WHITE, 14f) { renderer.reanchorRequested = true }, LinearLayout.LayoutParams(0, px(42), 1f).apply { marginStart = px(6) })
         c.addView(row, lp(top = 8))
-        f.addView(c, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(px(12), 0, px(12), px(150)) })
+        val sv = ScrollView(this).apply { isFillViewport = false }
+        sv.addView(c)
+        f.addView(sv, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(px(12), px(150), px(12), px(16)) })
         return f
+    }
+
+    private fun buildPicker(): View {
+        val sv = ScrollView(this).apply { setBackgroundColor(0xF005061A.toInt()); isFillViewport = true; isClickable = true }
+        val col = column(px(22))
+        col.addView(text("اختيار السلاح", 30f, GOLD))
+        col.addView(text("كل الأسلحة نفس الضرر — اختار اللي يعجبك", 14f, 0xCCFFFFFF.toInt()), lp(top = 4))
+        val eraColors = intArrayOf(0xFFD9A55B.toInt(), YELLOW, CYAN)
+        for (era in 0..2) {
+            col.addView(text("أسلحة ${Weapons.ERAS[era]}", 18f, eraColors[era]).apply { gravity = Gravity.START }, lp(top = 18))
+            for (w in Weapons.ALL.filter { it.era == era }) {
+                val b = button(w.name, PANEL2, Color.WHITE, 16f) {
+                    prefs.edit().putInt("weapon", w.id).apply()
+                    game?.chooseWeapon(w.id)
+                    refreshPicker()
+                }
+                b.tag = w.id
+                weaponBtns.add(b)
+                col.addView(b, lp(h = 50, top = 6))
+            }
+        }
+        col.addView(button("تم", LIME, INK) { picker.visibility = View.GONE }, lp(h = 54, top = 20))
+        sv.addView(col, ViewGroup.LayoutParams(-1, -2))
+        return sv
+    }
+
+    private fun showPicker() { refreshPicker(); picker.visibility = View.VISIBLE }
+
+    private fun refreshPicker() {
+        val sel = prefs.getInt("weapon", 4)
+        for (b in weaponBtns) styleToggle(b, b.tag == sel)
+    }
+
+    private fun buildShopPanel(): View {
+        val c = card(px(12))
+        c.addView(text("متجر الحايط", 18f, YELLOW))
+        fun item(label: String, kind: Int, bg: Int, fg: Int) =
+            c.addView(button(label, bg, fg, 14f) { game?.buy(kind) }, lp(h = 44, top = 6))
+        item("ذخيرة +${Rules.AMMO_PACK}  —  ${Rules.PRICE_AMMO}", 0, YELLOW, INK)
+        item("درع +${Rules.ARMOR_PACK}  —  ${Rules.PRICE_ARMOR}", 1, 0xFF2E9BFF.toInt(), Color.WHITE)
+        item("صحة كاملة  —  ${Rules.PRICE_HEAL}", 2, LIME, INK)
+        return c
     }
 
     private fun buildHud(): View {
@@ -573,6 +700,7 @@ class MainActivity : AppCompatActivity() {
         hpBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = Rules.MAX_HP; progress = Rules.MAX_HP }
         hp.addView(hpBar, lp(h = 14, top = 4))
         scoreText = text("", 11f, YELLOW); hp.addView(scoreText, lp(top = 4))
+        walletText = text("", 11f, CYAN); hp.addView(walletText, lp(top = 2))
         f.addView(hp, FrameLayout.LayoutParams(px(126), -2, Gravity.TOP or Gravity.START).apply { setMargins(px(12), px(14), px(12), 0) })
 
         // الوقت
@@ -590,6 +718,8 @@ class MainActivity : AppCompatActivity() {
         // الذخيرة + التعبئة
         val ammo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         ammoText = text("12/12", 26f, Color.WHITE).apply { setShadowLayer(8f, 0f, 0f, INK) }
+        weaponName = text("", 13f, GOLD).apply { setShadowLayer(8f, 0f, 0f, INK) }
+        ammo.addView(weaponName)
         ammo.addView(ammoText)
         reloadBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; progressTintList = android.content.res.ColorStateList.valueOf(YELLOW)

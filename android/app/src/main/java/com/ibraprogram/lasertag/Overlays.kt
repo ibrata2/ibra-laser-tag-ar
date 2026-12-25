@@ -24,10 +24,11 @@ class LabelsView(ctx: Context, private val renderer: GameRenderer) : View(ctx) {
             val scale = (2.5f / l.dist.coerceAtLeast(0.6f)).coerceIn(0.55f, 1.3f)
             val size = 17 * dp * scale
             text.textSize = size; stroke.textSize = size; stroke.strokeWidth = 4 * dp * scale
-            val label = if (l.alive) l.name else "${l.name} (${l.respawn})"
+            val label = if (l.alive || l.hp < 0) l.name else "${l.name} (${l.respawn})"
             text.color = if (l.alive) l.color else Color.LTGRAY
             c.drawText(label, l.x, l.y, stroke)
             c.drawText(label, l.x, l.y, text)
+            if (l.hp < 0) continue
             val w = 60 * dp * scale; val h = 7 * dp * scale; val top = l.y + 6 * dp * scale
             r.set(l.x - w / 2, top, l.x + w / 2, top + h)
             bar.color = 0xCC0A0C28.toInt(); c.drawRoundRect(r, h, h, bar)
@@ -65,13 +66,25 @@ class MiniMapView(ctx: Context, private val gameRef: () -> Game?) : View(ctx) {
             }
             // نقطة التثبيت
             val (ox, oy) = proj(V3())
-            p.style = Paint.Style.FILL; p.color = 0xFFFFD233.toInt()
-            c.save(); c.rotate(45f, ox, oy); c.drawRect(ox - 5 * dp, oy - 5 * dp, ox + 5 * dp, oy + 5 * dp, p); c.restore()
+            p.style = Paint.Style.FILL; p.color = 0x99FFFFFF.toInt()
+            c.save(); c.rotate(45f, ox, oy); c.drawRect(ox - 4 * dp, oy - 4 * dp, ox + 4 * dp, oy + 4 * dp, p); c.restore()
+            // الأغراض على الأرض
+            for (it in g.items.values) {
+                val (ix, iy) = proj(V3(it.x, 0f, it.z))
+                p.color = when (it.type) { 0 -> 0xFFFFD233.toInt(); 1 -> 0xFFB4FF3B.toInt(); else -> 0xFF26D9FF.toInt() }
+                c.drawRect(ix - 3.5f * dp, iy - 3.5f * dp, ix + 3.5f * dp, iy + 3.5f * dp, p)
+            }
+            // المتجر
+            g.shop?.let { sh ->
+                val (sx, sy) = proj(sh)
+                p.color = 0xFFFFD233.toInt()
+                c.drawRoundRect(sx - 7 * dp, sy - 5 * dp, sx + 7 * dp, sy + 5 * dp, 2 * dp, 2 * dp, p)
+            }
 
             for (pl in g.players.values) {
                 if (!pl.anchored) continue
                 val (x, y, clamped) = proj(pl.shared)
-                p.color = if (pl.alive) Rules.COLORS[pl.color] else Color.GRAY
+                p.color = if (pl.alive) g.colorOf(pl) else Color.GRAY
                 p.alpha = if (clamped) 150 else 255
                 c.drawCircle(x, y, (if (clamped) 5f else 7.5f) * dp, p)
                 p.alpha = 255

@@ -21,7 +21,7 @@ class FxRenderer {
     private var points: FloatBuffer = alloc(8 * 1024)
     private var pCount = 0
 
-    private class Beam(val from: V3, val to: V3, val color: Int, var t: Float = 0f)
+    private class Beam(val from: V3, val to: V3, val color: Int, val style: Int, var t: Float = 0f)
     private class Spark(var p: V3, var v: V3, val color: Int, var life: Float, val maxLife: Float, val size: Float)
     private val beams = ArrayList<Beam>()
     private val sparks = ArrayList<Spark>()
@@ -50,8 +50,9 @@ class FxRenderer {
     }
 
     fun addShot(s: LaserShot) {
-        beams.add(Beam(s.from, s.to, s.color))
-        burst(s.from, s.color, 5, 0.6f)
+        beams.add(Beam(s.from, s.to, s.color, s.style))
+        if (s.style == 2) burst(s.from, s.color, 5, 0.6f)
+        else { burst(s.from, 0xFFE9A0, 8, 0.8f); point(s.from, 0xFFF2C0, 1f, 0.06f) }
         burst(s.to, s.color, if (s.hit) 26 else 8, if (s.hit) 1.2f else 0.7f)
     }
 
@@ -104,10 +105,22 @@ class FxRenderer {
         val it = beams.iterator()
         while (it.hasNext()) {
             val b = it.next()
-            b.t += dt / 0.16f
+            val life = when (b.style) { 0 -> 0.22f; 1 -> 0.09f; else -> 0.16f }
+            b.t += dt / life
             if (b.t >= 1f) { it.remove(); continue }
             val a = 1f - b.t
-            line(b.from, b.to, lerpF(0.004f, 0.02f, a), b.color, a, cam)
+            when (b.style) {
+                2 -> line(b.from, b.to, lerpF(0.004f, 0.02f, a), b.color, a, cam)          // ليزر
+                else -> {                                                                 // سهم أو رصاصة تطير
+                    val dir = b.to - b.from
+                    val len = dir.len()
+                    val seg = if (b.style == 0) 0.35f else 0.5f
+                    val head = b.from + dir * b.t
+                    val tail = b.from + dir * maxOf(0f, b.t - seg / maxOf(len, 0.01f))
+                    line(tail, head, if (b.style == 0) 0.02f else 0.012f, b.color, 1f, cam)
+                    if (b.style == 1 && b.t < 0.5f) point(b.from, 0xFFF2C0, 1f - b.t * 2f, 0.07f)
+                }
+            }
         }
         val si = sparks.iterator()
         while (si.hasNext()) {
