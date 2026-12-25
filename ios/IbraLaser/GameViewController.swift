@@ -384,14 +384,14 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
             fpHolder.childNodes.forEach { $0.removeFromParentNode() }
             let n = weaponNode(w)
             n.eulerAngles = SCNVector3(0, Float.pi, 0)
-            n.scale = SCNVector3(0.72, 0.72, 0.72)
+            n.scale = SCNVector3(0.5, 0.5, 0.5)
             overlay(n)
             fpHolder.addChildNode(n)
         }
         if gm.shotSeq != lastShotSeq { lastShotSeq = gm.shotSeq; recoil = 1 }
         recoil = max(0, recoil - dt * 7)
         let dip: Float = gm.reloading ? 0.06 : 0
-        fpHolder.position = SCNVector3(0.12, -0.15 - dip, -0.30 + recoil * 0.045)
+        fpHolder.position = SCNVector3(0.09, -0.13 - dip, -0.42 + recoil * 0.04)
         fpHolder.eulerAngles = SCNVector3((recoil * 9 + (gm.reloading ? -25 : 0)) * Float.pi / 180, 0, 0)
     }
 

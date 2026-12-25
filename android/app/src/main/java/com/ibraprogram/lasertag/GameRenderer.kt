@@ -324,10 +324,10 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         cp.toMatrix(camMat, 0)
         Matrix.setIdentityM(tmp, 0)
         val dip = if (reloading) 0.06f else 0f
-        Matrix.translateM(tmp, 0, 0.12f, -0.15f - dip, -0.30f + recoil * 0.045f)
+        Matrix.translateM(tmp, 0, 0.09f, -0.13f - dip, -0.42f + recoil * 0.04f)
         Matrix.rotateM(tmp, 0, recoil * 9f + (if (reloading) -25f else 0f), 1f, 0f, 0f)
         Matrix.rotateM(tmp, 0, 180f, 0f, 1f, 0f)
-        Matrix.scaleM(tmp, 0, 0.72f, 0.72f, 0.72f)
+        Matrix.scaleM(tmp, 0, 0.5f, 0.5f, 0.5f)
         Matrix.multiplyMM(fpModel, 0, camMat, 0, tmp, 0)
     }
 
