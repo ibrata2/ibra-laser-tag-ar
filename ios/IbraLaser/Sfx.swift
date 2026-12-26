@@ -22,6 +22,8 @@ final class Sfx {
         mk(.shotModernFar, 0.25) { t, _ in (noise() * expf(-t * 28) + sinf(2 * Float.pi * 90 * t) * expf(-t * 18) * 0.6) * 0.32 }
         mk(.pickup, 0.3) { t, d in sinf(2 * Float.pi * step3(t, 0.1, 0.2, 660, 990, 1320) * t) * env(t, d, 0.005) * 0.4 }
         mk(.buy, 0.35) { t, d in sq(step3(t, 0.12, 9, 1046, 1568, 1568), t) * env(t, d, 0.005) * 0.25 }
+        mk(.zombie, 0.5) { t, d in (noise() * 0.35 + sinf(2 * Float.pi * (85 + sinf(2 * Float.pi * 7 * t) * 25) * t) * 0.8) * env(t, d, 0.03) * 0.55 }
+        mk(.dash, 0.22) { t, d in noise() * env(t, d, 0.02) * clamp01(1 - t / d) * 0.45 }
         mk(.hurt, 0.25) { t, d in (noise() * 0.5 + sinf(2 * Float.pi * lerp(180, 60, t / d) * t)) * env(t, d, 0.002) * 0.6 }
         mk(.eliminated, 0.7) { t, d in sq(lerp(400, 70, t / d), t) * env(t, d, 0.01) * 0.35 }
         mk(.elimination, 0.45) { t, d in sq(step3(t, 0.15, 0.3, 660, 880, 1320), t) * env(t, d, 0.005) * 0.3 }

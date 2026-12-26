@@ -74,12 +74,15 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
     private var modeFfa = UIButton(), modeTeams = UIButton(), wOwn = UIButton(), wFloor = UIButton()
     private var matchRow = UIStackView(), weaponRow = UIStackView(), botRow = UIStackView()
     private var shopBtn = UIButton(), teamBtn = UIButton()
+    private var enemyZ = UIButton(), enemyP = UIButton(), enemyRow = UIStackView()
     private var chosenWeapon: Int {
         get { UserDefaults.standard.object(forKey: "ibra_weapon") as? Int ?? 4 }
         set { UserDefaults.standard.set(newValue, forKey: "ibra_weapon") }
     }
 
     override var prefersStatusBarHidden: Bool { true }
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask { .landscape }
+    override var preferredInterfaceOrientationForPresentation: UIInterfaceOrientation { .landscapeRight }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -163,7 +166,10 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         // الفضاء المشترك
         if let id = sharedAnchorId, let a = frame.anchors.first(where: { $0.identifier == id }) {
             let t = a.transform
-            g?.frame = SharedFrame(origin: V3(t.columns.3.x, t.columns.3.y, t.columns.3.z), yaw: yawOf(V3(t.columns.2.x, 0, t.columns.2.z)))
+            // الإزاحة بالجويستك = نحرك نقطة الأصل بعكس اتجاه الحركة
+            let yaw = yawOf(V3(t.columns.2.x, 0, t.columns.2.z))
+            let off = g?.moveOffset ?? V3()
+            g?.frame = SharedFrame(origin: V3(t.columns.3.x, t.columns.3.y, t.columns.3.z) - rotY(off, yaw), yaw: yaw)
         }
 
         let pov = sceneView.pointOfView
@@ -179,6 +185,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
 
         g?.camWorld = camPos
         if let g = g, let f = g.frame {
+            g.applyMovement(dt, camYawShared: camYaw - f.yaw)
             g.myShared = f.toShared(camPos)
             g.mySharedYaw = camYaw - f.yaw
         }
@@ -330,7 +337,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         for (id, p) in g.players {
             let av: AvatarNode
             if let existing = avatars[id] { av = existing } else {
-                av = AvatarNode(color: g.colorOf(p))
+                av = AvatarNode(color: g.colorOf(p), model: p.model, zombie: p.zombie)
                 sceneView.scene.rootNode.addChildNode(av.root); sceneView.scene.rootNode.addChildNode(av.ring)
                 avatars[id] = av
             }
@@ -341,8 +348,21 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
             p.world = V3.lerp(p.world, tw, k); p.worldYaw = lerpAngle(p.worldYaw, ty, k)
             p.flash = max(0, p.flash - dt * 5)
             let blink = p.protectedNow && Int(t * 8) % 2 == 0
-            av.root.isHidden = !p.alive || blink
-            av.root.simdPosition = simd_float3(p.world.x, p.world.y + sinf(t * 3 + Float(p.color)) * 0.015, p.world.z)
+            let now = CACurrentMediaTime()
+            if !p.alive { if p.deadSince == 0 { p.deadSince = now } } else { p.deadSince = 0 }
+            let moved = (p.world - p.prevWorld).len / max(dt, 0.001)
+            p.moveAmt += (clamp01(moved / 0.5) - p.moveAmt) * 0.15
+            p.prevWorld = p.world
+            if av.isCharacter {
+                av.root.isHidden = blink || (!p.alive && now - p.deadSince > 1.6)
+                av.root.simdPosition = simd_float3(p.world.x, p.world.y, p.world.z)
+                av.animate(t: t, walk: p.moveAmt, seed: Float(p.color), floorOffset: f.origin.y - p.world.y,
+                           fall: p.deadSince > 0 ? Float(min(1, (now - p.deadSince) / 0.45)) : 0,
+                           sink: p.deadSince > 0 ? Float(min(1, max(0, (now - p.deadSince - 0.9) / 0.7))) * 0.5 : 0)
+            } else {
+                av.root.isHidden = !p.alive || blink
+                av.root.simdPosition = simd_float3(p.world.x, p.world.y + sinf(t * 3 + Float(p.color)) * 0.015, p.world.z)
+            }
             av.root.eulerAngles = SCNVector3(0, p.worldYaw * .pi / 180, 0)
             av.setFlash(p.flash)
             av.ring.isHidden = false
@@ -352,7 +372,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
             // الاسم + الصحة
             let tag: NameTag
             if let existing = labelViews[id] { tag = existing } else { tag = NameTag(); labelsLayer.addSubview(tag); labelViews[id] = tag }
-            let head = p.world + V3(0, 0.5, 0)
+            let head = p.world + V3(0, p.model >= 0 ? 0.32 : 0.5, 0)
             let rel = head - camPos
             if rel.dot(fwd) > 0.1 {
                 let sp = sceneView.projectPoint(SCNVector3(head.x, head.y, head.z))
@@ -498,8 +518,10 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         var best = Rules.range
         var target: RemotePlayer?
         for p in g.players.values where p.hasPose && p.alive && p.anchored {
-            let th = ray.hitSphere(p.world, 0.26)
-            let tb = ray.hitCapsule(p.world + V3(0, -0.42, 0), p.world + V3(0, -0.98, 0), 0.33)
+            let floorY = g.frame?.origin.y ?? (p.world.y - 1.5)
+            let th = ray.hitSphere(p.world, p.model >= 0 ? 0.2 : 0.26)
+            let tb = p.model >= 0 ? ray.hitCapsule(p.world + V3(0, -0.25, 0), V3(p.world.x, floorY + 0.3, p.world.z), 0.3)
+                                  : ray.hitCapsule(p.world + V3(0, -0.42, 0), p.world + V3(0, -0.98, 0), 0.33)
             guard let tt = [th, tb].compactMap({ $0 }).min() else { continue }
             if tt < best { best = tt; target = p }
         }
@@ -711,6 +733,9 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
     @objc private func botsMinus() { if let g = game { g.botCount = max(1, g.botCount - 1); UserDefaults.standard.set(g.botCount, forKey: "ibra_bots") } }
     @objc private func botsPlus() { if let g = game { g.botCount = min(8, g.botCount + 1); UserDefaults.standard.set(g.botCount, forKey: "ibra_bots") } }
     @objc private func teamTapped() { game?.switchTeam() }
+    @objc private func enemyZombies() { game?.zombies = true }
+    @objc private func enemyPeople() { game?.zombies = false }
+    @objc private func dashTapped() { game?.dashRequested = true }
     @objc private func pickerTapped() { refreshPicker(); picker.isHidden = false }
     @objc private func pickerDone() { picker.isHidden = true }
     @objc private func weaponTapped(_ b: UIButton) { chosenWeapon = b.tag; game?.chooseWeapon(b.tag); refreshPicker() }
@@ -799,13 +824,15 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
     }
 
     private func refreshLobby(_ g: Game) {
-        lobbyTitle.text = g.offline ? "لعب فردي ضد الروبوتات" : "اللوبي — كود الغرفة: \(g.code)"
+        lobbyTitle.text = g.offline ? "لعب فردي" : "اللوبي — كود الغرفة: \(g.code)"
         startBtn.isHidden = !g.isHost; lobbyWait.isHidden = g.isHost
         matchRow.isHidden = !(g.isHost && !g.offline); weaponRow.isHidden = !g.isHost; botRow.isHidden = !g.offline
         shopBtn.isHidden = !g.isHost; teamBtn.isHidden = !(g.teamsMode && !g.offline)
         style(modeFfa, on: !g.teamsMode); style(modeTeams, on: g.teamsMode)
         style(wOwn, on: !g.floorWeapons); style(wFloor, on: g.floorWeapons)
-        botText.text = "عدد الروبوتات: \(g.botCount)"
+        botText.text = "عدد الخصوم: \(g.botCount)"
+        enemyRow.isHidden = !g.offline
+        style(enemyZ, on: g.zombies); style(enemyP, on: !g.zombies)
         let mm = g.teamsMode ? "فرق" : "ضد الكل", wm = g.floorWeapons ? "الأسلحة على الأرض" : "سلاحك معك"
         let shopTxt = g.shop == nil ? "المتجر: فوك نقطة التثبيت" : "المتجر: منحط"
         lobbyInfo.text = "\(mm)  •  \(wm)\nسلاحك: \(Weapons.of(g.chosenWeapon)?.name ?? "-")  •  \(shopTxt)"
@@ -924,7 +951,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         field(nameField, "اكتب اسمك", number: false)
         nameField.text = UserDefaults.standard.string(forKey: "ibra_name")
         s.addArrangedSubview(nameField)
-        s.addArrangedSubview(button("لعب فردي ضد الروبوتات", GameViewController.lime, GameViewController.ink, #selector(startSolo)))
+        s.addArrangedSubview(button("لعب فردي ضد الزومبي والناس", GameViewController.lime, GameViewController.ink, #selector(startSolo)))
         s.addArrangedSubview(button("إنشاء غرفة أونلاين", GameViewController.magenta, .white, #selector(createRoom)))
         s.addArrangedSubview(label("— أو انضم بكود الغرفة —", 13, UIColor(white: 1, alpha: 0.5)))
         field(codeField, "0000", number: true)
@@ -933,10 +960,23 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         s.setCustomSpacing(20, after: s.arrangedSubviews.last!)
         s.addArrangedSubview(button("اختيار السلاح", GameViewController.gold, GameViewController.ink, #selector(pickerTapped), h: 50))
         s.addArrangedSubview(button("حول", GameViewController.panel2, .white, #selector(aboutTapped), h: 46))
-        s.translatesAutoresizingMaskIntoConstraints = false
-        menu.addSubview(s)
-        NSLayoutConstraint.activate([s.centerYAnchor.constraint(equalTo: menu.centerYAnchor), s.leadingAnchor.constraint(equalTo: menu.leadingAnchor, constant: 28),
-                                     s.trailingAnchor.constraint(equalTo: menu.trailingAnchor, constant: -28)])
+        scrollWrap(s, in: menu, width: 440)
+    }
+
+    /// يحط المحتوى بنص الشاشة داخل سكرول (الشاشة أفقية والطول قليل).
+    private func scrollWrap(_ s: UIView, in p: UIView, width: CGFloat) {
+        let sv = UIScrollView(); sv.translatesAutoresizingMaskIntoConstraints = false
+        s.translatesAutoresizingMaskIntoConstraints = false; sv.addSubview(s); p.addSubview(sv)
+        let cy = s.centerYAnchor.constraint(equalTo: sv.frameLayoutGuide.centerYAnchor); cy.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            sv.topAnchor.constraint(equalTo: p.safeAreaLayoutGuide.topAnchor), sv.bottomAnchor.constraint(equalTo: p.safeAreaLayoutGuide.bottomAnchor),
+            sv.leftAnchor.constraint(equalTo: p.leftAnchor), sv.rightAnchor.constraint(equalTo: p.rightAnchor),
+            s.topAnchor.constraint(greaterThanOrEqualTo: sv.contentLayoutGuide.topAnchor, constant: 14),
+            s.bottomAnchor.constraint(lessThanOrEqualTo: sv.contentLayoutGuide.bottomAnchor, constant: -14),
+            s.topAnchor.constraint(equalTo: sv.contentLayoutGuide.topAnchor, constant: 14).withPriority(.defaultHigh),
+            s.bottomAnchor.constraint(equalTo: sv.contentLayoutGuide.bottomAnchor, constant: -14).withPriority(.defaultHigh),
+            s.centerXAnchor.constraint(equalTo: sv.frameLayoutGuide.centerXAnchor),
+            s.widthAnchor.constraint(equalToConstant: width), cy])
     }
 
     private func buildAnchoring() {
@@ -947,7 +987,10 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         modeMarker = button("علامة مطبوعة", GameViewController.panel2, .white, #selector(markerMode), h: 44, size: 14)
         modeManual = button("تحديد يدوي", GameViewController.panel2, .white, #selector(manualMode), h: 44, size: 14)
         top.addArrangedSubview(hstack([modeMarker, modeManual]))
-        pinTop(top, in: anchoring)
+        top.translatesAutoresizingMaskIntoConstraints = false; anchoring.addSubview(top)
+        NSLayoutConstraint.activate([top.topAnchor.constraint(equalTo: anchoring.safeAreaLayoutGuide.topAnchor, constant: 8),
+                                     top.rightAnchor.constraint(equalTo: anchoring.safeAreaLayoutGuide.rightAnchor, constant: -10),
+                                     top.widthAnchor.constraint(equalToConstant: 360)])
 
         let ring = UIView(); ring.layer.borderColor = UIColor.white.cgColor; ring.layer.borderWidth = 3; ring.layer.cornerRadius = 23
         ring.isUserInteractionEnabled = false
@@ -968,7 +1011,10 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         redoBtn = button("إعادة", GameViewController.panel2, .white, #selector(redoTapped), h: 44, size: 14)
         bottom.addArrangedSubview(placeBtn); bottom.addArrangedSubview(confirmBtn)
         bottom.addArrangedSubview(hstack([button("خروج", GameViewController.red, .white, #selector(leaveTapped), h: 44, size: 14), redoBtn]))
-        pinBottom(bottom, in: anchoring, constant: -16)
+        bottom.translatesAutoresizingMaskIntoConstraints = false; anchoring.addSubview(bottom)
+        NSLayoutConstraint.activate([bottom.bottomAnchor.constraint(equalTo: anchoring.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+                                     bottom.leftAnchor.constraint(equalTo: anchoring.safeAreaLayoutGuide.leftAnchor, constant: 10),
+                                     bottom.widthAnchor.constraint(equalToConstant: 320)])
     }
 
     private func buildLobby() {
@@ -987,6 +1033,9 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         botRow = UIStackView(arrangedSubviews: [minus, botText, plus]); botRow.axis = .horizontal; botRow.spacing = 8
         minus.widthAnchor.constraint(equalToConstant: 52).isActive = true; plus.widthAnchor.constraint(equalToConstant: 52).isActive = true
         c.addArrangedSubview(botRow)
+        enemyZ = button("الخصوم: زومبي", GameViewController.panel2, .white, #selector(enemyZombies), h: 42, size: 14)
+        enemyP = button("الخصوم: ناس مسلحين", GameViewController.panel2, .white, #selector(enemyPeople), h: 42, size: 14)
+        enemyRow = hstack([enemyZ, enemyP]); c.addArrangedSubview(enemyRow)
         shopBtn = button("ضع متجر الحايط حيث تأشر", GameViewController.gold, GameViewController.ink, #selector(placeShopTapped), h: 42, size: 13)
         c.addArrangedSubview(hstack([shopBtn, button("اختيار السلاح", GameViewController.panel2, .white, #selector(pickerTapped), h: 42, size: 14)]))
         teamBtn = button("بدّل فريقي", GameViewController.panel2, .white, #selector(teamTapped), h: 42, size: 14)
@@ -1004,9 +1053,9 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         NSLayoutConstraint.activate([
             c.topAnchor.constraint(equalTo: sv.contentLayoutGuide.topAnchor), c.bottomAnchor.constraint(equalTo: sv.contentLayoutGuide.bottomAnchor),
             c.leadingAnchor.constraint(equalTo: sv.frameLayoutGuide.leadingAnchor), c.trailingAnchor.constraint(equalTo: sv.frameLayoutGuide.trailingAnchor),
-            sv.leadingAnchor.constraint(equalTo: lobby.leadingAnchor, constant: 12), sv.trailingAnchor.constraint(equalTo: lobby.trailingAnchor, constant: -12),
-            sv.bottomAnchor.constraint(equalTo: lobby.safeAreaLayoutGuide.bottomAnchor, constant: -12),
-            sv.topAnchor.constraint(greaterThanOrEqualTo: lobby.safeAreaLayoutGuide.topAnchor, constant: 140), hc])
+            sv.rightAnchor.constraint(equalTo: lobby.safeAreaLayoutGuide.rightAnchor, constant: -10), sv.widthAnchor.constraint(equalToConstant: 400),
+            sv.bottomAnchor.constraint(equalTo: lobby.safeAreaLayoutGuide.bottomAnchor, constant: -8),
+            sv.topAnchor.constraint(greaterThanOrEqualTo: lobby.safeAreaLayoutGuide.topAnchor, constant: 8), hc])
     }
 
     private func buildPicker() {
@@ -1038,14 +1087,18 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
 
     private func buildShopPanel() {
         shopPanel.axis = .vertical; shopPanel.spacing = 6
-        shopPanel.isLayoutMarginsRelativeArrangement = true; shopPanel.layoutMargins = UIEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        shopPanel.backgroundColor = GameViewController.panel; shopPanel.layer.cornerRadius = 22
-        shopPanel.addArrangedSubview(label("متجر الحايط", 18, GameViewController.yellow))
-        shopPanel.addArrangedSubview(button("ذخيرة +\(Rules.ammoPack)  —  \(Rules.priceAmmo)", GameViewController.yellow, GameViewController.ink, #selector(buyAmmo), h: 44, size: 14))
-        shopPanel.addArrangedSubview(button("درع +\(Rules.armorPack)  —  \(Rules.priceArmor)", uiColor(0x2E9BFF), .white, #selector(buyArmor), h: 44, size: 14))
-        shopPanel.addArrangedSubview(button("صحة كاملة  —  \(Rules.priceHeal)", GameViewController.lime, GameViewController.ink, #selector(buyHeal), h: 44, size: 14))
-        center(shopPanel, in: view, dy: 120)
-        shopPanel.widthAnchor.constraint(equalToConstant: 230).isActive = true
+        shopPanel.isLayoutMarginsRelativeArrangement = true; shopPanel.layoutMargins = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+        shopPanel.backgroundColor = GameViewController.panel; shopPanel.layer.cornerRadius = 20
+        shopPanel.addArrangedSubview(label("متجر الحايط", 15, GameViewController.yellow))
+        let row = hstack([button("ذخيرة +\(Rules.ammoPack)  \(Rules.priceAmmo)", GameViewController.yellow, GameViewController.ink, #selector(buyAmmo), h: 46, size: 13),
+                          button("درع +\(Rules.armorPack)  \(Rules.priceArmor)", uiColor(0x2E9BFF), .white, #selector(buyArmor), h: 46, size: 13),
+                          button("صحة كاملة  \(Rules.priceHeal)", GameViewController.lime, GameViewController.ink, #selector(buyHeal), h: 46, size: 13)])
+        row.spacing = 6
+        shopPanel.addArrangedSubview(row)
+        shopPanel.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(shopPanel)
+        NSLayoutConstraint.activate([shopPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+                                     shopPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 84),
+                                     shopPanel.widthAnchor.constraint(equalToConstant: 470)])
         shopPanel.isHidden = true
     }
 
@@ -1079,17 +1132,26 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         styleLabel(practice, 15, GameViewController.cyan); practice.text = "وضع التدريب — بدون ضرر"
         center(practice, in: hud, dy: 90)
 
-        styleLabel(ammoText, 26, .white); ammoText.text = "12/12"
-        reloadBar.progressTintColor = GameViewController.yellow; reloadBar.trackTintColor = UIColor(white: 1, alpha: 0.15)
-        let reloadBtn = circle("تعبئة", GameViewController.panel2, .white, 96, 16, #selector(reloadTapped))
+        // ——— تحكم مثل ألعاب القتال (الشاشة أفقية) ———
+        let joy = Joystick { [weak self] x, y in self?.game?.joyX = x; self?.game?.joyY = y }
+        joy.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(joy)
+        NSLayoutConstraint.activate([joy.leftAnchor.constraint(equalTo: sa.leftAnchor, constant: 18), joy.bottomAnchor.constraint(equalTo: sa.bottomAnchor, constant: -12),
+                                     joy.widthAnchor.constraint(equalToConstant: 150), joy.heightAnchor.constraint(equalToConstant: 150)])
+        fireBtn = circle("رمي", GameViewController.magenta, .white, 120, 24, #selector(fireTapped))
+        let reloadBtn = circle("تعبئة", GameViewController.panel2, .white, 72, 14, #selector(reloadTapped))
+        let dashBtn = circle("تفادي", uiColor(0x2E9BFF), .white, 72, 14, #selector(dashTapped))
+        for b in [fireBtn, reloadBtn, dashBtn] { b.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(b) }
+        styleLabel(ammoText, 24, .white); ammoText.text = "12/12"
         styleLabel(weaponName, 13, GameViewController.gold)
-        let ammo = UIStackView(arrangedSubviews: [weaponName, ammoText, reloadBar, reloadBtn]); ammo.axis = .vertical; ammo.alignment = .center; ammo.spacing = 6
+        reloadBar.progressTintColor = GameViewController.yellow; reloadBar.trackTintColor = UIColor(white: 1, alpha: 0.15)
+        let ammo = UIStackView(arrangedSubviews: [weaponName, ammoText, reloadBar]); ammo.axis = .vertical; ammo.alignment = .center; ammo.spacing = 3
         reloadBar.widthAnchor.constraint(equalToConstant: 96).isActive = true
         ammo.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(ammo)
-        fireBtn = circle("رمي", GameViewController.magenta, .white, 132, 26, #selector(fireTapped))
-        fireBtn.translatesAutoresizingMaskIntoConstraints = false; hud.addSubview(fireBtn)
-        NSLayoutConstraint.activate([ammo.trailingAnchor.constraint(equalTo: hud.trailingAnchor, constant: -18), ammo.bottomAnchor.constraint(equalTo: sa.bottomAnchor, constant: -16),
-                                     fireBtn.leadingAnchor.constraint(equalTo: hud.leadingAnchor, constant: 18), fireBtn.bottomAnchor.constraint(equalTo: sa.bottomAnchor, constant: -16)])
+        NSLayoutConstraint.activate([
+            fireBtn.rightAnchor.constraint(equalTo: sa.rightAnchor, constant: -18), fireBtn.bottomAnchor.constraint(equalTo: sa.bottomAnchor, constant: -12),
+            reloadBtn.rightAnchor.constraint(equalTo: fireBtn.leftAnchor, constant: -14), reloadBtn.bottomAnchor.constraint(equalTo: sa.bottomAnchor, constant: -8),
+            dashBtn.rightAnchor.constraint(equalTo: fireBtn.leftAnchor, constant: 8), dashBtn.bottomAnchor.constraint(equalTo: reloadBtn.topAnchor, constant: -8),
+            ammo.centerXAnchor.constraint(equalTo: fireBtn.centerXAnchor), ammo.bottomAnchor.constraint(equalTo: fireBtn.topAnchor, constant: -8)])
 
         styleLabel(countdown, 120, GameViewController.yellow); center(countdown, in: hud)
 
@@ -1114,9 +1176,7 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
         c.addArrangedSubview(againBtn); c.addArrangedSubview(backLobbyBtn)
         styleLabel(endWait, 16, GameViewController.cyan); endWait.text = "بانتظار المضيف..."; c.addArrangedSubview(endWait)
         c.addArrangedSubview(button("خروج من الغرفة", GameViewController.red, .white, #selector(leaveTapped), h: 48, size: 15))
-        c.translatesAutoresizingMaskIntoConstraints = false; ended.addSubview(c)
-        NSLayoutConstraint.activate([c.centerYAnchor.constraint(equalTo: ended.centerYAnchor), c.leadingAnchor.constraint(equalTo: ended.leadingAnchor, constant: 14),
-                                     c.trailingAnchor.constraint(equalTo: ended.trailingAnchor, constant: -14)])
+        scrollWrap(c, in: ended, width: 540)
     }
 
     private func buildAbout() {
@@ -1248,6 +1308,40 @@ final class GameViewController: UIViewController, ARSCNViewDelegate, ARSessionDe
 
 // ———————————————————————————— مواد ومجسمات
 
+/// شخصيات مكتبة IBRA-3D-LIBRARY بصيغة .ibm (تحويل tools/convert_chars.py).
+enum CharModels {
+    private static var cache: [Int: SCNGeometry] = [:]
+    private static var failed = Set<Int>()
+
+    static func geometry(_ i: Int) -> SCNGeometry? {
+        if let g = cache[i] { return g }
+        guard !failed.contains(i), i >= 0, i < Rules.chars.count,
+              let url = Bundle.main.url(forResource: Rules.chars[i], withExtension: "ibm", subdirectory: "chars")
+                ?? Bundle.main.url(forResource: Rules.chars[i], withExtension: "ibm"),
+              let d = try? Data(contentsOf: url), d.count > 16 else { failed.insert(i); return nil }
+        let b = [UInt8](d)
+        func u32(_ o: Int) -> Int { Int(b[o]) | Int(b[o + 1]) << 8 | Int(b[o + 2]) << 16 | Int(b[o + 3]) << 24 }
+        let vc = u32(4), ic = u32(8), jl = u32(12)
+        let vStart = 16, vLen = vc * 32, iStart = vStart + vLen, iLen = ic * 2
+        let jStart = iStart + iLen + (iLen % 4 == 0 ? 0 : 4 - iLen % 4)
+        guard jStart + jl <= b.count else { failed.insert(i); return nil }
+        let vdata = Data(b[vStart..<(vStart + vLen)])
+        let pos = SCNGeometrySource(data: vdata, semantic: .vertex, vectorCount: vc, usesFloatComponents: true,
+                                    componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 0, dataStride: 32)
+        let nor = SCNGeometrySource(data: vdata, semantic: .normal, vectorCount: vc, usesFloatComponents: true,
+                                    componentsPerVector: 3, bytesPerComponent: 4, dataOffset: 12, dataStride: 32)
+        let uv = SCNGeometrySource(data: vdata, semantic: .texcoord, vectorCount: vc, usesFloatComponents: true,
+                                   componentsPerVector: 2, bytesPerComponent: 4, dataOffset: 24, dataStride: 32)
+        let el = SCNGeometryElement(data: Data(b[iStart..<(iStart + iLen)]), primitiveType: .triangles, primitiveCount: ic / 3, bytesPerIndex: 2)
+        let g = SCNGeometry(sources: [pos, nor, uv], elements: [el])
+        let m = SCNMaterial(); m.lightingModel = .lambert
+        m.diffuse.contents = UIImage(data: Data(b[jStart..<(jStart + jl)]))
+        g.materials = [m]
+        cache[i] = g
+        return g
+    }
+}
+
 func lambert(_ hex: Int) -> SCNMaterial {
     let m = SCNMaterial(); m.lightingModel = .lambert; m.diffuse.contents = uiColor(hex); return m
 }
@@ -1305,9 +1399,34 @@ final class AvatarNode {
     private let team = SCNMaterial()
     private var color: UIColor
 
-    init(color: UIColor) {
+    let isCharacter: Bool
+    private let pivot = SCNNode()
+    private var charMat: SCNMaterial?
+    private var height: Float = 1.75, headY: Float = 1.6, zombie = false
+
+    convenience init(color: UIColor) { self.init(color: color, model: -1, zombie: false) }
+
+    init(color: UIColor, model: Int, zombie z: Bool) {
         self.color = color
         ring = SCNNode(geometry: glowTorus(0.35, 0.012, color))
+        if model >= 0, let geo = CharModels.geometry(model) {
+            isCharacter = true
+            zombie = z
+            height = z ? Rules.zombieH : Rules.personH
+            headY = z ? Rules.zombieHead : Rules.personHead
+            let g = geo.copy() as! SCNGeometry
+            let m = (geo.firstMaterial?.copy() as? SCNMaterial) ?? SCNMaterial()
+            g.materials = [m]; charMat = m
+            let body = SCNNode(geometry: g)
+            body.scale = SCNVector3(height, height, height)
+            pivot.addChildNode(body)
+            root.addChildNode(pivot)
+            gun.position = SCNVector3(Game.botGun.x, Game.botGun.y, Game.botGun.z)
+            gun.scale = SCNVector3(Game.gunScale, Game.gunScale, Game.gunScale)
+            root.addChildNode(gun)
+            return
+        }
+        isCharacter = false
         team.lightingModel = .lambert; team.diffuse.contents = color
         func mat(_ c: UIColor) -> SCNMaterial { let m = SCNMaterial(); m.lightingModel = .lambert; m.diffuse.contents = c; return m }
         func add(_ g: SCNGeometry, _ m: SCNMaterial, _ p: SCNVector3) { g.firstMaterial = m; let n = SCNNode(geometry: g); n.position = p; root.addChildNode(n) }
@@ -1334,6 +1453,16 @@ final class AvatarNode {
     private let gun = SCNNode()
     private var gunId = -2
 
+    /// مشية + ميلان (الزومبي) + سقوط عند الإقصاء.
+    func animate(t: Float, walk: Float, seed: Float, floorOffset: Float, fall: Float, sink: Float) {
+        let bob = abs(sinf(t * (zombie ? 5 : 8) + seed)) * 0.035 * walk
+        let sway = sinf(t * (zombie ? 2.5 : 4) + seed) * (zombie ? 6 : 3) * (0.4 + walk) * Float.pi / 180
+        let lean = (zombie ? 9 : 2 * walk) * Float.pi / 180
+        pivot.position = SCNVector3(0, floorOffset + bob - sink, 0)
+        pivot.eulerAngles = SCNVector3(lean - fall * 88 * Float.pi / 180, 0, sway)
+        gun.isHidden = fall > 0 || zombie
+    }
+
     func setWeapon(_ id: Int) {
         guard id != gunId else { return }
         gunId = id
@@ -1346,11 +1475,60 @@ final class AvatarNode {
         if let w = Weapons.of(id) { gun.addChildNode(weaponNode(w)) }
     }
 
-    func setFlash(_ f: Float) { team.emission.contents = UIColor(white: CGFloat(f), alpha: 1) }
+    func setFlash(_ f: Float) {
+        if let m = charMat { m.emission.contents = UIColor(white: CGFloat(f * 0.6), alpha: 1) }
+        else { team.emission.contents = UIColor(white: CGFloat(f), alpha: 1) }
+    }
     func removeAll() { root.removeFromParentNode(); ring.removeFromParentNode() }
 }
 
 // ———————————————————————————— عناصر واجهة صغيرة
+
+extension NSLayoutConstraint {
+    func withPriority(_ p: UILayoutPriority) -> NSLayoutConstraint { priority = p; return self }
+}
+
+/// جويستك مثل ألعاب القتال: اسحب للحركة. يرجع (x يمين، y أمام) من -1 لـ 1.
+final class Joystick: UIView {
+    private let knob = UIView(), base = UIView()
+    private let onMove: (Float, Float) -> Void
+    init(_ onMove: @escaping (Float, Float) -> Void) {
+        self.onMove = onMove
+        super.init(frame: .zero)
+        base.backgroundColor = UIColor(red: 0.05, green: 0.07, blue: 0.19, alpha: 0.3)
+        base.layer.borderColor = GameViewController.cyan.withAlphaComponent(0.7).cgColor; base.layer.borderWidth = 3
+        knob.backgroundColor = UIColor(white: 1, alpha: 0.9); knob.layer.borderColor = GameViewController.cyan.cgColor; knob.layer.borderWidth = 8
+        base.isUserInteractionEnabled = false; knob.isUserInteractionEnabled = false
+        addSubview(base); addSubview(knob)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    private var radius: CGFloat { min(bounds.width, bounds.height) / 2 - 8 }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let r = radius
+        base.frame = CGRect(x: bounds.midX - r, y: bounds.midY - r, width: r * 2, height: r * 2); base.layer.cornerRadius = r
+        if knob.bounds.width == 0 { reset() }
+    }
+    private func reset() {
+        let k = radius * 0.76
+        knob.frame = CGRect(x: bounds.midX - k / 2, y: bounds.midY - k / 2, width: k, height: k); knob.layer.cornerRadius = k / 2
+    }
+    private func track(_ t: UITouch) {
+        let p = t.location(in: self), r = radius
+        var dx = p.x - bounds.midX, dy = p.y - bounds.midY
+        let l = hypot(dx, dy); if l > r { dx *= r / l; dy *= r / l }
+        knob.center = CGPoint(x: bounds.midX + dx, y: bounds.midY + dy)
+        base.backgroundColor = GameViewController.cyan.withAlphaComponent(0.33)
+        onMove(Float(dx / r), Float(-dy / r))
+    }
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { if let t = touches.first { track(t) } }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { if let t = touches.first { track(t) } }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { end() }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { end() }
+    private func end() {
+        reset(); base.backgroundColor = UIColor(red: 0.05, green: 0.07, blue: 0.19, alpha: 0.3); onMove(0, 0)
+    }
+}
 
 /// منظر شفاف للّمس: يمرر اللمسة للي تحته إذا ما كانت على زر أو بطاقة.
 final class PassView: UIView {

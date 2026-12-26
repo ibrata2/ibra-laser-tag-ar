@@ -7,7 +7,12 @@ targets:
   IbraLaser:
     type: application
     platform: iOS
-    sources: [IbraLaser]
+    sources:
+      - path: IbraLaser
+        excludes: ["chars/**"]
+      - path: IbraLaser/chars
+        type: folder
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ibraprogram.lasertag
@@ -29,8 +34,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSCameraUsageDescription: "اللعبة تحتاج الكاميرا حتى تلعب حرب الليزر بالواقع المعزز"
         UIRequiredDeviceCapabilities: [arkit]
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
-        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationLandscapeLeft]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationLandscapeRight, UIInterfaceOrientationLandscapeLeft]
         UILaunchScreen: {}
         UIStatusBarHidden: true
         UIRequiresFullScreen: true

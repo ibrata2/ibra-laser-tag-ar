@@ -79,6 +79,12 @@ enum Rules {
     static let teamColors: [UIColor] = [uiColor(0xFF404C), uiColor(0x2E9BFF)]
     static let teamNames = ["الفريق الأحمر", "الفريق الأزرق"]
     static let botNames = ["صقر", "نمر", "برق", "ذيب", "عاصفة", "نسر", "رعد", "فهد"]
+    // شخصيات مكتبة IBRA-3D-LIBRARY (ناس + زومبي)
+    static let chars = ["C01", "C02", "C03", "C04", "C05", "C06", "Z01", "Z02", "Z04", "Z05", "Z06", "Z07", "Z08", "Z09", "Z10"]
+    static let people = 0...5, zombies = 6...14
+    static let personH: Float = 1.75, zombieH: Float = 1.72, personHead: Float = 1.6, zombieHead: Float = 1.55
+    static let moveSpeed: Float = 1.6, moveLimit: Float = 6, dash: Float = 1.1
+    static let dashCooldown: TimeInterval = 1.8
 }
 
 enum Phase: Int { case lobby = 0, countdown = 1, playing = 2, ended = 3 }
@@ -94,6 +100,8 @@ final class RemotePlayer {
     var elims = 0, tags = 0, deaths = 0, respawnLeft = 0
     var lastSeen = Date()
     var isBot = false
+    var model = -1, zombie = false
+    var prevWorld = V3(), moveAmt: Float = 0, deadSince: TimeInterval = 0
     var world = V3(), worldYaw: Float = 0, hasPose = false, flash: Float = 0
     init(id: String) { self.id = id }
 }
@@ -107,12 +115,13 @@ final class Bot {
 /// style: 0 سهم، 1 رصاصة، 2 ليزر.
 struct LaserShot { let from: V3; let to: V3; let color: UIColor; let hit: Bool; let style: Int }
 
-enum SfxKind: String, CaseIterable { case laser, laserFar, shotOld, shotOldFar, shotModern, shotModernFar, pickup, buy, hurt, eliminated, elimination, respawn, reload, reloaded, empty, anchor, start, end, click }
+enum SfxKind: String, CaseIterable { case laser, laserFar, shotOld, shotOldFar, shotModern, shotModernFar, pickup, buy, zombie, dash, hurt, eliminated, elimination, respawn, reload, reloaded, empty, anchor, start, end, click }
 
 /// حالة اللعبة + الشبكة — كلها على الخيط الرئيسي. اللعب الفردي بنفس المنطق بدون شبكة.
 final class Game {
     static let gunOffset = V3(0.2, -0.14, 0.08)
     static let gunScale: Float = 0.85
+    static let botGun = V3(0.2, -0.5, 0.28)
 
     let myId: String
     var myName: String
@@ -122,6 +131,9 @@ final class Game {
     var phase = Phase.lobby, phaseEndsAt = Date(), round = 0
     var inRoom = false, roomClosed = false
     var teamsMode = false, floorWeapons = false, botCount = 4
+    var zombies = true
+    var joyX: Float = 0, joyY: Float = 0, moveOffset = V3(), dashRequested = false
+    private var dashReadyAt = Date.distantPast
     var shop: V3?, shopYaw: Float = 0
     var items: [Int: Item] = [:]
     private var teams: [String: Int] = [:]
@@ -347,6 +359,7 @@ final class Game {
 
     private func resetForRound() {
         hp = Rules.maxHP; alive = true; elims = 0; tags = 0; deaths = 0; armor = 0
+        moveOffset = V3()
         coins = Rules.startCoins; reloadEnd = nil; protectUntil = Date() + Rules.protect
         if floorWeapons { weapon = -1; ammo = 0; reserve = 0 }
         else { weapon = chosenWeapon; ammo = Rules.mag; reserve = Rules.startReserve }
@@ -423,15 +436,27 @@ final class Game {
         return V3(cosf(a) * r, y, sinf(a) * r)
     }
 
+    private func edgeSpot(_ y: Float) -> V3 {
+        let a = Float.random(in: 0..<(2 * .pi)), r = Rules.areaR + 0.5 + Float.random(in: 0...1.2)
+        return V3(myShared.x + cosf(a) * r, y, myShared.z + sinf(a) * r)
+    }
+
     private func spawnBots() {
         players.removeAll(); bots.removeAll()
         for i in 0..<botCount {
             let p = RemotePlayer(id: "bot\(i)")
-            p.name = Rules.botNames[i % Rules.botNames.count]; p.color = (i + 1) % Rules.colors.count
-            p.isBot = true; p.anchored = true; p.weapon = Int.random(in: 0..<Weapons.all.count)
-            p.shared = randomSpot(1.35)
+            p.isBot = true; p.anchored = true; p.zombie = zombies; p.color = (i + 1) % Rules.colors.count
+            if zombies {
+                p.name = "زومبي \(i + 1)"; p.weapon = -1
+                p.model = Rules.zombies.lowerBound + i % Rules.zombies.count
+                p.shared = edgeSpot(Rules.zombieHead)
+            } else {
+                p.name = Rules.botNames[i % Rules.botNames.count]; p.weapon = Int.random(in: 0..<Weapons.all.count)
+                p.model = Rules.people.lowerBound + i % Rules.people.count
+                p.shared = randomSpot(Rules.personHead)
+            }
             players[p.id] = p
-            let b = Bot(p); b.target = randomSpot(1.35); b.nextShot = Date() + 2.5 + Double.random(in: 0...2)
+            let b = Bot(p); b.target = randomSpot(p.shared.y); b.nextShot = Date() + 2.5 + Double.random(in: 0...2)
             bots[p.id] = b
         }
     }
@@ -440,22 +465,45 @@ final class Game {
         let now = Date()
         for b in bots.values {
             let p = b.p
+            let headY = p.zombie ? Rules.zombieHead : Rules.personHead
             if !p.alive {
                 p.respawnLeft = max(0, Int(ceil(b.respawnAt.timeIntervalSinceNow)))
-                if now >= b.respawnAt { p.alive = true; p.hp = Rules.maxHP; p.shared = randomSpot(1.35); b.protectUntil = now + Rules.protect }
+                if now >= b.respawnAt {
+                    p.alive = true; p.hp = Rules.maxHP
+                    p.shared = p.zombie ? edgeSpot(headY) : randomSpot(headY)
+                    b.protectUntil = now + Rules.protect
+                }
                 continue
             }
             p.protectedNow = now < b.protectUntil
+            let toMe = myShared - p.shared
+            let meDist = hypotf(toMe.x, toMe.z)
+
+            if p.zombie {
+                // الزومبي يمشي عليك ويضربك من قريب
+                let speed: Float = 0.42 + Float(p.color % 3) * 0.09
+                if anchored && meDist > 0.7 && phase != .ended {
+                    let step = min(meDist - 0.6, speed * dt)
+                    p.shared = p.shared + V3(toMe.x / meDist * step, 0, toMe.z / meDist * step)
+                }
+                p.shared = V3(p.shared.x, headY, p.shared.z)
+                p.sharedYaw = yawOf(V3(toMe.x, 0, toMe.z))
+                if phase == .playing && anchored && alive && meDist < 0.95 && now >= b.nextShot {
+                    b.nextShot = now + 1.2 + Double.random(in: 0...0.5)
+                    sounds.append(.zombie)
+                    if !isProtected { onHitRequest(p.id) }
+                }
+                continue
+            }
+
             let d = b.target - p.shared
             let dist = hypotf(d.x, d.z)
-            if dist < 0.2 { b.target = randomSpot(1.35) }
+            if dist < 0.2 { b.target = randomSpot(headY) }
             else {
                 let step = min(dist, 0.55 * dt)
                 p.shared = p.shared + V3(d.x / dist * step, 0, d.z / dist * step)
             }
-            p.shared = V3(p.shared.x, 1.32 + sinf(Float(now.timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) / 0.7 + Float(p.color)) * 0.04, p.shared.z)
-            let toMe = myShared - p.shared
-            let meDist = toMe.len
+            p.shared = V3(p.shared.x, headY, p.shared.z)
             p.sharedYaw = anchored ? yawOf(V3(toMe.x, 0, toMe.z)) : yawOf(V3(d.x, 0, d.z))
 
             if phase == .playing, anchored, alive, let f = frame, now >= b.nextShot, meDist < 8 {
@@ -463,7 +511,7 @@ final class Game {
                 let chance = min(max(0.42 - meDist * 0.03, 0.12), 0.4)
                 let hit = Float.random(in: 0...1) < chance && !isProtected
                 let muzzle = Weapons.of(p.weapon)?.muzzle ?? V3(0, 0, 0.3)
-                let from = f.fromShared(p.shared + rotY(Game.gunOffset + muzzle * Game.gunScale, p.sharedYaw))
+                let from = f.fromShared(p.shared + rotY(Game.botGun + muzzle * Game.gunScale, p.sharedYaw))
                 let target = hit ? camWorld + V3(0, -0.15, 0)
                     : camWorld + V3(Float.random(in: -0.45...0.45), Float.random(in: -0.2...0.4), Float.random(in: -0.45...0.45))
                 shots.append(LaserShot(from: from, to: target, color: shotColor(p.weapon, colorOf(p)), hit: hit, style: Weapons.of(p.weapon)?.style ?? 2))
@@ -471,6 +519,29 @@ final class Game {
                 if hit { onHitRequest(p.id) }
             }
         }
+    }
+
+    /// الحركة بالجويستك + التفادي. camYawShared = اتجاه نظري بالفضاء المشترك.
+    func applyMovement(_ dt: Float, camYawShared: Float) {
+        guard anchored, alive, phase != .ended else { dashRequested = false; return }
+        let fwd = rotY(V3(0, 0, 1), camYawShared)
+        let right = rotY(fwd, -90)
+        var mv = fwd * joyY + right * joyX
+        if mv.len > 1 { mv = mv.norm }
+        var o = moveOffset + mv * (Rules.moveSpeed * dt)
+        if dashRequested {
+            dashRequested = false
+            if Date() >= dashReadyAt {
+                dashReadyAt = Date() + Rules.dashCooldown
+                let dir = mv.len > 0.1 ? mv.norm : fwd * -1
+                o = o + dir * Rules.dash
+                protectUntil = max(protectUntil, Date() + 0.35)
+                sounds.append(.dash)
+            }
+        }
+        let l = hypotf(o.x, o.z)
+        if l > Rules.moveLimit { o = V3(o.x / l * Rules.moveLimit, 0, o.z / l * Rules.moveLimit) }
+        moveOffset = V3(o.x, 0, o.z)
     }
 
     private func damageBot(_ p: RemotePlayer) {
@@ -639,7 +710,7 @@ final class Game {
 
     func gunPoint(_ p: RemotePlayer) -> V3 {
         let m = Weapons.of(p.weapon)?.muzzle ?? V3(0, 0, 0.3)
-        return p.world + rotY(Game.gunOffset + m * Game.gunScale, p.worldYaw)
+        return p.world + rotY((p.model >= 0 ? Game.botGun : Game.gunOffset) + m * Game.gunScale, p.worldYaw)
     }
 
     func pickColor() {
