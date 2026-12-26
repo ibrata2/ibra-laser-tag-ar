@@ -50,6 +50,19 @@ object Rules {
     val TEAM_COLORS = intArrayOf(0xFFFF404C.toInt(), 0xFF2E9BFF.toInt())
     val TEAM_NAMES = arrayOf("الفريق الأحمر", "الفريق الأزرق")
     val BOT_NAMES = arrayOf("صقر", "نمر", "برق", "ذيب", "عاصفة", "نسر", "رعد", "فهد")
+
+    // شخصيات مكتبة IBRA-3D-LIBRARY (ناس + زومبي)
+    val CHARS = arrayOf("C01", "C02", "C03", "C04", "C05", "C06", "Z01", "Z02", "Z04", "Z05", "Z06", "Z07", "Z08", "Z09", "Z10")
+    val PEOPLE = 0..5
+    val ZOMBIES = 6..14
+    const val PERSON_H = 1.75f
+    const val ZOMBIE_H = 1.72f
+    const val PERSON_HEAD = 1.6f
+    const val ZOMBIE_HEAD = 1.55f
+    const val MOVE_SPEED = 1.6f      // سرعة الجويستك (متر/ثانية)
+    const val MOVE_LIMIT = 6f
+    const val DASH = 1.1f
+    const val DASH_MS = 1800L
 }
 
 enum class Phase(val code: Int) {
@@ -81,6 +94,10 @@ class RemotePlayer(val id: String) {
     @Volatile var respawnLeft = 0
     @Volatile var lastSeen = SystemClock.elapsedRealtime()
     @Volatile var isBot = false
+    @Volatile var model = -1          // -1 = روبوت، غير ذلك = شخصية من Rules.CHARS
+    @Volatile var zombie = false
+    // للأنميشن (خيط الرسم فقط)
+    var prevWorld = V3(); var moveAmt = 0f; var deadSince = 0L
     // للرسم (خيط الرسم فقط)
     var world = V3(); var worldYaw = 0f; var hasPose = false; var flash = 0f
 }
@@ -116,6 +133,13 @@ class Game(val myId: String, var myName: String) {
     @Volatile var teamsMode = false          // false = ضد الكل، true = فريقين
     @Volatile var floorWeapons = false       // false = سلاحك معك، true = الأسلحة على الأرض
     @Volatile var botCount = 4
+    @Volatile var zombies = true             // خصوم اللعب الفردي: زومبي أو ناس
+    // الحركة بالجويستك (إزاحة افتراضية بالفضاء المشترك)
+    @Volatile var joyX = 0f
+    @Volatile var joyY = 0f
+    @Volatile var moveOffset = V3()
+    @Volatile var dashRequested = false
+    @Volatile var dashReadyAt = 0L
     @Volatile var shop: V3? = null           // متجر الحايط (بالفضاء المشترك)
     @Volatile var shopYaw = 0f
     val items = ConcurrentHashMap<Int, Item>()
@@ -384,6 +408,7 @@ class Game(val myId: String, var myName: String) {
 
     private fun resetForRound() {
         hp = Rules.MAX_HP; alive = true; elims = 0; tags = 0; deaths = 0; armor = 0
+        moveOffset = V3()
         coins = Rules.START_COINS; reloadEnd = 0; protectUntil = now + Rules.PROTECT_MS
         if (floorWeapons) { weapon = -1; ammo = 0; reserve = 0 }
         else { weapon = chosenWeapon; ammo = Rules.MAG; reserve = Rules.START_RESERVE }
@@ -459,13 +484,27 @@ class Game(val myId: String, var myName: String) {
         players.clear(); bots.clear()
         for (i in 0 until botCount) {
             val p = RemotePlayer("bot$i").apply {
-                name = Rules.BOT_NAMES[i % Rules.BOT_NAMES.size]; color = (i + 1) % Rules.COLORS.size
-                isBot = true; anchored = true; weapon = Random.nextInt(Weapons.ALL.size)
-                shared = randomSpot(1.35f)
+                isBot = true; anchored = true; zombie = zombies; color = (i + 1) % Rules.COLORS.size
+                if (zombies) {
+                    name = "زومبي ${i + 1}"; weapon = -1
+                    model = Rules.ZOMBIES.first + i % (Rules.ZOMBIES.last - Rules.ZOMBIES.first + 1)
+                    shared = edgeSpot(Rules.ZOMBIE_HEAD)
+                } else {
+                    name = Rules.BOT_NAMES[i % Rules.BOT_NAMES.size]; weapon = Random.nextInt(Weapons.ALL.size)
+                    model = Rules.PEOPLE.first + i % (Rules.PEOPLE.last - Rules.PEOPLE.first + 1)
+                    shared = randomSpot(Rules.PERSON_HEAD)
+                }
             }
             players[p.id] = p
-            bots[p.id] = Bot(p).apply { target = randomSpot(1.35f); nextShot = now + 2500 + Random.nextLong(2000) }
+            bots[p.id] = Bot(p).apply { target = randomSpot(p.shared.y); nextShot = now + 2500 + Random.nextLong(2000) }
         }
+    }
+
+    /** مكان بعيد على طرف الساحة (يطلع منه الزومبي). */
+    private fun edgeSpot(y: Float): V3 {
+        val a = Random.nextFloat() * 6.2832f
+        val r = Rules.AREA_R + 0.5f + Random.nextFloat() * 1.2f
+        return V3(myShared.x + cos(a) * r, y, myShared.z + sin(a) * r)
     }
 
     private fun randomSpot(y: Float): V3 {
@@ -479,35 +518,54 @@ class Game(val myId: String, var myName: String) {
         val f = frame
         for (b in bots.values) {
             val p = b.p
+            val headY = if (p.zombie) Rules.ZOMBIE_HEAD else Rules.PERSON_HEAD
             if (!p.alive) {
                 p.respawnLeft = ((b.respawnAt - n) / 1000 + 1).toInt().coerceAtLeast(0)
                 if (n >= b.respawnAt) {
-                    p.alive = true; p.hp = Rules.MAX_HP; p.shared = randomSpot(1.35f)
+                    p.alive = true; p.hp = Rules.MAX_HP
+                    p.shared = if (p.zombie) edgeSpot(headY) else randomSpot(headY)
                     b.protectUntil = n + Rules.PROTECT_MS
                 }
                 continue
             }
             p.protectedNow = n < b.protectUntil
-            // حركة: يمشي لنقطة عشوائية ويلتفت عليك
+            val toMe = myShared - p.shared
+            val meDist = hypot(toMe.x.toDouble(), toMe.z.toDouble()).toFloat()
+
+            if (p.zombie) {
+                // الزومبي يمشي عليك ويضربك من قريب
+                val speed = 0.42f + (p.color % 3) * 0.09f
+                if (anchored && meDist > 0.7f && phase != Phase.ENDED) {
+                    val step = minOf(meDist - 0.6f, speed * dt)
+                    p.shared = p.shared + V3(toMe.x / meDist * step, 0f, toMe.z / meDist * step)
+                }
+                p.shared = V3(p.shared.x, headY, p.shared.z)
+                p.sharedYaw = yawOf(V3(toMe.x, 0f, toMe.z))
+                if (phase == Phase.PLAYING && anchored && alive && meDist < 0.95f && n >= b.nextShot) {
+                    b.nextShot = n + 1200 + Random.nextLong(500)
+                    sounds.add(Sfx.Kind.ZOMBIE)
+                    if (!isProtected) onHitRequest(p.id)
+                }
+                continue
+            }
+
+            // الناس: يمشون لنقاط عشوائية ويرمون عليك
             val d = b.target - p.shared
             val dist = hypot(d.x.toDouble(), d.z.toDouble()).toFloat()
-            if (dist < 0.2f) b.target = randomSpot(1.35f)
+            if (dist < 0.2f) b.target = randomSpot(headY)
             else {
                 val step = minOf(dist, 0.55f * dt)
                 p.shared = p.shared + V3(d.x / dist * step, 0f, d.z / dist * step)
             }
-            p.shared = V3(p.shared.x, 1.32f + sin(n / 700.0 + p.color).toFloat() * 0.04f, p.shared.z)
-            val toMe = myShared - p.shared
-            val meDist = toMe.len()
+            p.shared = V3(p.shared.x, headY, p.shared.z)
             p.sharedYaw = if (anchored) yawOf(V3(toMe.x, 0f, toMe.z)) else yawOf(V3(d.x, 0f, d.z))
 
-            // رمي
             if (phase == Phase.PLAYING && anchored && alive && f != null && n >= b.nextShot && meDist < 8f) {
                 b.nextShot = n + 1100 + Random.nextLong(1300)
                 val chance = (0.42f - meDist * 0.03f).coerceIn(0.12f, 0.4f)
                 val hit = Random.nextFloat() < chance && !isProtected
                 val wp = Weapons.of(p.weapon)
-                val from = f.fromShared(p.shared + rotY(V3(0.18f, -0.12f, 0.1f) + (wp?.muzzle ?: V3(0f, 0f, 0.3f)) * 0.8f, p.sharedYaw))
+                val from = f.fromShared(p.shared + rotY(BOT_GUN + (wp?.muzzle ?: V3(0f, 0f, 0.3f)) * GUN_SCALE, p.sharedYaw))
                 val target = if (hit) camWorld + V3(0f, -0.15f, 0f)
                     else camWorld + V3((Random.nextFloat() - 0.5f) * 0.9f, (Random.nextFloat() - 0.3f) * 0.6f, (Random.nextFloat() - 0.5f) * 0.9f)
                 shots.add(LaserShot(from, target, if ((wp?.style ?: 2) == 2) colorOf(p) else (wp?.color ?: colorOf(p)), hit, false, wp?.style ?: 2))
@@ -515,6 +573,29 @@ class Game(val myId: String, var myName: String) {
                 if (hit) onHitRequest(p.id)
             }
         }
+    }
+
+    /** الحركة بالجويستك + التفادي. ينادى من خيط الرسم. camYawShared = اتجاه نظري بالفضاء المشترك. */
+    fun applyMovement(dt: Float, camYawShared: Float) {
+        if (!anchored || !alive || phase == Phase.ENDED) { dashRequested = false; return }
+        val fwd = rotY(V3(0f, 0f, 1f), camYawShared)
+        val right = rotY(fwd, -90f)
+        var mv = fwd * joyY + right * joyX
+        if (mv.len() > 1f) mv = mv.norm()
+        var o = moveOffset + mv * (Rules.MOVE_SPEED * dt)
+        if (dashRequested) {
+            dashRequested = false
+            if (now >= dashReadyAt) {
+                dashReadyAt = now + Rules.DASH_MS
+                val dir = if (mv.len() > 0.1f) mv.norm() else fwd * -1f
+                o = o + dir * Rules.DASH
+                protectUntil = maxOf(protectUntil, now + 350)
+                sounds.add(Sfx.Kind.DASH)
+            }
+        }
+        val l = hypot(o.x.toDouble(), o.z.toDouble()).toFloat()
+        if (l > Rules.MOVE_LIMIT) o = V3(o.x / l * Rules.MOVE_LIMIT, 0f, o.z / l * Rules.MOVE_LIMIT)
+        moveOffset = V3(o.x, 0f, o.z)
     }
 
     private fun damageBot(p: RemotePlayer) {
@@ -704,7 +785,7 @@ class Game(val myId: String, var myName: String) {
     /** فوهة سلاح لاعب ثاني (للرسم). */
     fun gunPoint(p: RemotePlayer): V3 {
         val m = Weapons.of(p.weapon)?.muzzle ?: V3(0f, 0f, 0.3f)
-        return p.world + rotY(GUN_OFFSET + m * GUN_SCALE, p.worldYaw)
+        return p.world + rotY((if (p.model >= 0) BOT_GUN else GUN_OFFSET) + m * GUN_SCALE, p.worldYaw)
     }
 
     fun pickColor() {
@@ -719,6 +800,7 @@ class Game(val myId: String, var myName: String) {
 
     companion object {
         val GUN_OFFSET = V3(0.2f, -0.14f, 0.08f)
+        val BOT_GUN = V3(0.2f, -0.5f, 0.28f)
         const val GUN_SCALE = 0.85f
     }
 }

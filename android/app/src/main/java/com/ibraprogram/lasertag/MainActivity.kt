@@ -144,6 +144,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var wOwn: Button
     private lateinit var wFloor: Button
     private lateinit var botRow: View
+    private lateinit var enemyRow: View
+    private lateinit var enemyZ: Button
+    private lateinit var enemyP: Button
     private lateinit var botText: TextView
     private lateinit var shopBtn: Button
     private lateinit var teamBtn: Button
@@ -403,13 +406,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshLobby(g: Game) {
-        lobbyTitle.text = if (g.offline) "لعب فردي ضد الروبوتات" else "اللوبي — كود الغرفة: ${g.code}"
+        lobbyTitle.text = if (g.offline) "لعب فردي" else "اللوبي — كود الغرفة: ${g.code}"
         show(startBtn, g.isHost); show(lobbyWait, !g.isHost)
         show(matchRow, g.isHost && !g.offline); show(weaponRow, g.isHost); show(botRow, g.offline)
         show(shopBtn, g.isHost); show(teamBtn, g.teamsMode && !g.offline)
         styleToggle(modeFfa, !g.teamsMode); styleToggle(modeTeams, g.teamsMode)
         styleToggle(wOwn, !g.floorWeapons); styleToggle(wFloor, g.floorWeapons)
-        botText.text = "عدد الروبوتات: ${g.botCount}"
+        botText.text = "عدد الخصوم: ${g.botCount}"
+        show(enemyRow, g.offline)
+        styleToggle(enemyZ, g.zombies); styleToggle(enemyP, !g.zombies)
         val w = Weapons.of(g.chosenWeapon)
         lobbyInfo.text = (if (g.teamsMode) "فرق" else "ضد الكل") + "  •  " + (if (g.floorWeapons) "الأسلحة على الأرض" else "سلاحك معك") +
             "\nسلاحك: ${w?.name ?: "-"}" + (if (g.shop == null) "  •  المتجر: فوك نقطة التثبيت" else "  •  المتجر: منحط ✓")
@@ -510,7 +515,7 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(connectingPanel, match())
         shopPanel = buildShopPanel()
-        root.addView(shopPanel, FrameLayout.LayoutParams(px(230), -2, Gravity.CENTER).apply { topMargin = px(170) })
+        root.addView(shopPanel, FrameLayout.LayoutParams(px(470), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = px(86) })
         picker = buildPicker(); root.addView(picker, match())
         about = buildAbout(); root.addView(about, match())
 
@@ -537,8 +542,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildMenu(): View {
         val sv = ScrollView(this).apply { setBackgroundColor(0xD905061A.toInt()); isFillViewport = true }
-        val col = column(px(28)).apply { gravity = Gravity.CENTER }
-        sv.addView(col, ViewGroup.LayoutParams(-1, -2))
+        val col = column(px(20)).apply { gravity = Gravity.CENTER }
+        sv.addView(FrameLayout(this).apply { addView(col, FrameLayout.LayoutParams(px(440), -2, Gravity.CENTER_HORIZONTAL)) }, ViewGroup.LayoutParams(-1, -2))
         col.addView(text("ليزر IBRA", 46f, CYAN).apply { setShadowLayer(18f, 0f, 0f, CYAN) })
         col.addView(text("IBRA LASER TAG AR", 17f, MAGENTA))
         col.addView(text("حرب ليزر بالواقع المعزز — بالمكتب أو بالبيت", 14f, 0xBBFFFFFF.toInt()), lp(top = 6))
@@ -547,7 +552,7 @@ class MainActivity : AppCompatActivity() {
             setText(getSharedPreferences("ibra", MODE_PRIVATE).getString("name", ""))
         }
         col.addView(nameInput, lp(h = 56, top = 6))
-        col.addView(button("لعب فردي ضد الروبوتات", LIME, INK) { startSolo() }, lp(h = 58, top = 16))
+        col.addView(button("لعب فردي ضد الزومبي والناس", LIME, INK) { startSolo() }, lp(h = 58, top = 16))
         col.addView(button("إنشاء غرفة أونلاين", MAGENTA, Color.WHITE) { createRoom() }, lp(h = 58, top = 10))
         col.addView(text("— أو انضم بكود الغرفة —", 13f, 0x88FFFFFF.toInt()), lp(top = 18))
         codeInput = input("0000", InputType.TYPE_CLASS_NUMBER, 4)
@@ -571,7 +576,7 @@ class MainActivity : AppCompatActivity() {
         modes.addView(modeMarker, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
         modes.addView(modeManual, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginStart = px(6) })
         top.addView(modes, lp(top = 10))
-        f.addView(top, FrameLayout.LayoutParams(-1, -2, Gravity.TOP).apply { setMargins(px(12), px(14), px(12), 0) })
+        f.addView(top, FrameLayout.LayoutParams(px(360), -2, Gravity.TOP or Gravity.RIGHT).apply { setMargins(0, px(10), px(12), 0) })
 
         val ring = object : View(this) {
             val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { style = android.graphics.Paint.Style.STROKE; strokeWidth = 3 * dp; color = Color.WHITE }
@@ -604,7 +609,7 @@ class MainActivity : AppCompatActivity() {
         row.addView(button("خروج", RED, Color.WHITE, 14f) { leaveRoom() }, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginEnd = px(6) })
         row.addView(redoBtn, LinearLayout.LayoutParams(0, px(44), 1f).apply { marginStart = px(6) })
         bottom.addView(row, lp(top = 8))
-        f.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(px(12), 0, px(12), px(16)) })
+        f.addView(bottom, FrameLayout.LayoutParams(px(320), -2, Gravity.BOTTOM or Gravity.LEFT).apply { setMargins(px(12), 0, 0, px(10)) })
         return f
     }
 
@@ -629,6 +634,9 @@ class MainActivity : AppCompatActivity() {
         botText = text("", 15f, Color.WHITE); br.addView(botText, LinearLayout.LayoutParams(0, -2, 1f))
         br.addView(button("+", PANEL2, Color.WHITE, 20f) { game?.let { it.botCount = (it.botCount + 1).coerceAtMost(8); prefs.edit().putInt("bots", it.botCount).apply() } }, LinearLayout.LayoutParams(px(52), px(42)))
         botRow = br; c.addView(botRow, lp(top = 6))
+        enemyZ = button("الخصوم: زومبي", PANEL2, Color.WHITE, 14f) { game?.zombies = true }
+        enemyP = button("الخصوم: ناس مسلحين", PANEL2, Color.WHITE, 14f) { game?.zombies = false }
+        enemyRow = pair(enemyZ, enemyP); c.addView(enemyRow, lp(top = 6))
         shopBtn = button("ضع متجر الحايط حيث تأشر", GOLD, INK, 14f) { renderer.placeShopRequested = true }
         teamBtn = button("بدّل فريقي", PANEL2, Color.WHITE, 14f) { game?.switchTeam() }
         c.addView(pair(shopBtn, button("اختيار السلاح", PANEL2, Color.WHITE, 14f) { showPicker() }), lp(top = 6))
@@ -643,7 +651,7 @@ class MainActivity : AppCompatActivity() {
         c.addView(row, lp(top = 8))
         val sv = ScrollView(this).apply { isFillViewport = false }
         sv.addView(c)
-        f.addView(sv, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(px(12), px(150), px(12), px(16)) })
+        f.addView(sv, FrameLayout.LayoutParams(px(400), -1, Gravity.RIGHT).apply { setMargins(0, px(10), px(12), px(10)) })
         return f
     }
 
@@ -667,7 +675,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         col.addView(button("تم", LIME, INK) { picker.visibility = View.GONE }, lp(h = 54, top = 20))
-        sv.addView(col, ViewGroup.LayoutParams(-1, -2))
+        sv.addView(FrameLayout(this).apply { addView(col, FrameLayout.LayoutParams(px(480), -2, Gravity.CENTER_HORIZONTAL)) }, ViewGroup.LayoutParams(-1, -2))
         return sv
     }
 
@@ -679,13 +687,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildShopPanel(): View {
-        val c = card(px(12))
-        c.addView(text("متجر الحايط", 18f, YELLOW))
+        val c = card(px(10))
+        c.addView(text("متجر الحايط", 15f, YELLOW))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun item(label: String, kind: Int, bg: Int, fg: Int) =
-            c.addView(button(label, bg, fg, 14f) { game?.buy(kind) }, lp(h = 44, top = 6))
-        item("ذخيرة +${Rules.AMMO_PACK}  —  ${Rules.PRICE_AMMO}", 0, YELLOW, INK)
-        item("درع +${Rules.ARMOR_PACK}  —  ${Rules.PRICE_ARMOR}", 1, 0xFF2E9BFF.toInt(), Color.WHITE)
-        item("صحة كاملة  —  ${Rules.PRICE_HEAL}", 2, LIME, INK)
+            row.addView(button(label, bg, fg, 13f) { game?.buy(kind) }, LinearLayout.LayoutParams(0, px(48), 1f).apply { setMargins(px(3), 0, px(3), 0) })
+        item("ذخيرة +${Rules.AMMO_PACK}\n${Rules.PRICE_AMMO}", 0, YELLOW, INK)
+        item("درع +${Rules.ARMOR_PACK}\n${Rules.PRICE_ARMOR}", 1, 0xFF2E9BFF.toInt(), Color.WHITE)
+        item("صحة كاملة\n${Rules.PRICE_HEAL}", 2, LIME, INK)
+        c.addView(row, lp(top = 4))
         return c
     }
 
@@ -715,21 +725,27 @@ class MainActivity : AppCompatActivity() {
         practice = text("وضع التدريب — بدون ضرر", 15f, CYAN).apply { setShadowLayer(8f, 0f, 0f, INK) }
         f.addView(practice, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER).apply { topMargin = px(90) })
 
-        // الذخيرة + التعبئة
+        // ——— تحكم مثل ألعاب القتال (الشاشة أفقية) ———
+        // يسار: جويستك الحركة
+        val joy = JoystickView(this) { x, y -> game?.let { it.joyX = x; it.joyY = y } }
+        f.addView(joy, FrameLayout.LayoutParams(px(150), px(150), Gravity.BOTTOM or Gravity.LEFT).apply { setMargins(px(22), 0, 0, px(18)) })
+
+        // يمين: رمي + تعبئة + تفادي + الذخيرة
+        fireBtn = circleButton("رمي", MAGENTA, Color.WHITE, 120, 24f) { renderer.fireRequested = true }
+        f.addView(fireBtn, FrameLayout.LayoutParams(px(120), px(120), Gravity.BOTTOM or Gravity.RIGHT).apply { setMargins(0, 0, px(22), px(18)) })
+        val reloadBtn = circleButton("تعبئة", PANEL2, Color.WHITE, 72, 14f) { game?.startReload() }
+        f.addView(reloadBtn, FrameLayout.LayoutParams(px(72), px(72), Gravity.BOTTOM or Gravity.RIGHT).apply { setMargins(0, 0, px(152), px(14)) })
+        val dashBtn = circleButton("تفادي", 0xFF2E9BFF.toInt(), Color.WHITE, 72, 14f) { game?.dashRequested = true }
+        f.addView(dashBtn, FrameLayout.LayoutParams(px(72), px(72), Gravity.BOTTOM or Gravity.RIGHT).apply { setMargins(0, 0, px(128), px(96)) })
         val ammo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        ammoText = text("12/12", 26f, Color.WHITE).apply { setShadowLayer(8f, 0f, 0f, INK) }
         weaponName = text("", 13f, GOLD).apply { setShadowLayer(8f, 0f, 0f, INK) }
-        ammo.addView(weaponName)
-        ammo.addView(ammoText)
+        ammoText = text("12/12", 24f, Color.WHITE).apply { setShadowLayer(8f, 0f, 0f, INK) }
+        ammo.addView(weaponName); ammo.addView(ammoText)
         reloadBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; progressTintList = android.content.res.ColorStateList.valueOf(YELLOW)
         }
         ammo.addView(reloadBar, LinearLayout.LayoutParams(px(96), px(8)))
-        ammo.addView(circleButton("تعبئة", PANEL2, Color.WHITE, 96, 16f) { game?.startReload() }, LinearLayout.LayoutParams(px(96), px(96)).apply { topMargin = px(6) })
-        f.addView(ammo, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(px(18), 0, px(18), px(26)) })
-
-        fireBtn = circleButton("رمي", MAGENTA, Color.WHITE, 132, 26f) { renderer.fireRequested = true }
-        f.addView(fireBtn, FrameLayout.LayoutParams(px(132), px(132), Gravity.BOTTOM or Gravity.START).apply { setMargins(px(18), 0, px(18), px(26)) })
+        f.addView(ammo, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.RIGHT).apply { setMargins(0, 0, px(22), px(146)) })
 
         countdown = text("", 120f, YELLOW).apply { setShadowLayer(20f, 0f, 0f, INK) }
         f.addView(countdown, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -753,7 +769,7 @@ class MainActivity : AppCompatActivity() {
         endWait = text("بانتظار المضيف...", 16f, CYAN); c.addView(endWait, lp(top = 8))
         c.addView(button("خروج من الغرفة", RED, Color.WHITE, 15f) { leaveRoom() }, lp(h = 48, top = 10))
         val wrap = FrameLayout(this)
-        wrap.addView(c, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { setMargins(px(14), px(30), px(14), px(30)) })
+        wrap.addView(c, FrameLayout.LayoutParams(px(540), -2, Gravity.CENTER).apply { setMargins(px(14), px(16), px(14), px(16)) })
         sv.addView(wrap, ViewGroup.LayoutParams(-1, -1))
         return sv
     }

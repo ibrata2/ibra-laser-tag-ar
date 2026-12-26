@@ -126,3 +126,43 @@ class CrosshairView(ctx: Context) : View(ctx) {
         postInvalidateOnAnimation()
     }
 }
+
+/** جويستك مثل ألعاب القتال: اسحب بإصبعك للحركة. يرجع (x يمين، y أمام) من -1 لـ 1. */
+class JoystickView(ctx: Context, private val onMove: (Float, Float) -> Unit) : View(ctx) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val dp = resources.displayMetrics.density
+    private var kx = 0f; private var ky = 0f
+    private var active = false
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        val r = min(width, height) / 2f - 10 * dp
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE -> {
+                active = true
+                var dx = e.x - width / 2f; var dy = e.y - height / 2f
+                val l = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                if (l > r) { dx *= r / l; dy *= r / l }
+                kx = dx; ky = dy
+                onMove(dx / r, -dy / r)
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                active = false; kx = 0f; ky = 0f; onMove(0f, 0f)
+            }
+        }
+        invalidate()
+        return true
+    }
+
+    override fun onDraw(c: Canvas) {
+        val cx = width / 2f; val cy = height / 2f; val r = min(cx, cy) - 10 * dp
+        p.style = Paint.Style.FILL; p.color = if (active) 0x5526D9FF else 0x330E1230
+        c.drawCircle(cx, cy, r, p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = 3 * dp; p.color = 0xAA26D9FF.toInt()
+        c.drawCircle(cx, cy, r, p)
+        p.style = Paint.Style.FILL; p.color = 0xE6FFFFFF.toInt()
+        c.drawCircle(cx + kx, cy + ky, r * 0.38f, p)
+        p.color = 0xFF26D9FF.toInt()
+        c.drawCircle(cx + kx, cy + ky, r * 0.18f, p)
+    }
+}

@@ -13,7 +13,7 @@ import kotlin.random.Random
 
 /** أصوات مولّدة بالكود (ما تحتاج ملفات): ليزر، إصابة، إقصاء، تعبئة... */
 class Sfx(ctx: Context) {
-    enum class Kind { LASER, LASER_FAR, SHOT_OLD, SHOT_OLD_FAR, SHOT_MODERN, SHOT_MODERN_FAR, PICKUP, BUY, HURT, ELIMINATED, ELIMINATION, RESPAWN, RELOAD, RELOADED, EMPTY, ANCHOR, START, END, CLICK }
+    enum class Kind { LASER, LASER_FAR, SHOT_OLD, SHOT_OLD_FAR, SHOT_MODERN, SHOT_MODERN_FAR, PICKUP, BUY, ZOMBIE, DASH, HURT, ELIMINATED, ELIMINATION, RESPAWN, RELOAD, RELOADED, EMPTY, ANCHOR, START, END, CLICK }
 
     private val pool = SoundPool.Builder().setMaxStreams(8).setAudioAttributes(
         AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
@@ -36,6 +36,8 @@ class Sfx(ctx: Context) {
         mk(Kind.SHOT_MODERN_FAR, 0.25f) { t, _ -> (noise() * Math.exp(-t * 28.0).toFloat() + sin(2 * PI.toFloat() * 90f * t) * Math.exp(-t * 18.0).toFloat() * 0.6f) * 0.32f }
         mk(Kind.PICKUP, 0.3f) { t, d -> sin(2 * PI.toFloat() * (if (t < 0.1f) 660f else if (t < 0.2f) 990f else 1320f) * t) * env(t, d, 0.005f) * 0.4f }
         mk(Kind.BUY, 0.35f) { t, d -> sq(if (t < 0.12f) 1046f else 1568f, t) * env(t, d, 0.005f) * 0.25f }
+        mk(Kind.ZOMBIE, 0.5f) { t, d -> (noise() * 0.35f + sin(2 * PI.toFloat() * (85f + sin(2 * PI.toFloat() * 7f * t) * 25f) * t) * 0.8f) * env(t, d, 0.03f) * 0.55f }
+        mk(Kind.DASH, 0.22f) { t, d -> noise() * env(t, d, 0.02f) * clamp01(1f - t / d) * 0.45f }
         mk(Kind.HURT, 0.25f) { t, d -> (noise() * 0.5f + sin(2 * PI.toFloat() * lerpF(180f, 60f, t / d) * t)) * env(t, d, 0.002f) * 0.6f }
         mk(Kind.ELIMINATED, 0.7f) { t, d -> sq(lerpF(400f, 70f, t / d), t) * env(t, d, 0.01f) * 0.35f }
         mk(Kind.ELIMINATION, 0.45f) { t, d -> sq(if (t < 0.15f) 660f else if (t < 0.3f) 880f else 1320f, t) * env(t, d, 0.005f) * 0.3f }

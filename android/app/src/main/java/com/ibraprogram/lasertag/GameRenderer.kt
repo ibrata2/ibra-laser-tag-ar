@@ -39,6 +39,7 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
     private val planes = PlaneRenderer()
     private val shader = MeshShader()
     private val fx = FxRenderer()
+    private val chars = CharRenderer(ctx)
     private lateinit var bodyMesh: Mesh
     private lateinit var detailMesh: Mesh
     private lateinit var weaponMeshes: List<Mesh>
@@ -87,7 +88,7 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         Mesh.invalidateAll()
-        bg.init(); planes.init(); shader.init(); fx.init()
+        bg.init(); planes.init(); shader.init(); fx.init(); chars.init()
         buildMeshes()
     }
 
@@ -196,7 +197,9 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
             val ap = a.pose
             val az = ap.zAxis
             val yaw = yawOf(V3(az[0], 0f, az[2]))
-            g?.frame = SharedFrame(V3(ap.tx(), ap.ty(), ap.tz()), yaw)
+            // الإزاحة بالجويستك = نحرك نقطة الأصل بعكس اتجاه الحركة
+            val off = g?.moveOffset ?: V3()
+            g?.frame = SharedFrame(V3(ap.tx(), ap.ty(), ap.tz()) - rotY(off, yaw), yaw)
         }
 
         val f = g?.frame
@@ -208,6 +211,7 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         // موقعي بالفضاء المشترك
         if (g != null) g.camWorld = camPos
         if (g != null && f != null) {
+            g.applyMovement(dt, camYaw - f.yaw)
             g.myShared = f.toShared(camPos)
             g.mySharedYaw = f.toSharedYaw(camYaw)
         }
@@ -257,11 +261,18 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
                 p.flash = (p.flash - dt * 5f).coerceAtLeast(0f)
 
                 val blink = p.protectedNow && (t / 120) % 2 == 0L
-                if (p.alive && !blink) drawAvatar(p, t)
+                // مقدار الحركة (للمشية)
+                val moved = (p.world - p.prevWorld).len() / dt
+                p.moveAmt = lerpF(p.moveAmt, clamp01(moved / 0.5f), 0.15f)
+                p.prevWorld = p.world
+                if (!p.alive) { if (p.deadSince == 0L) p.deadSince = t } else p.deadSince = 0L
+                if (p.model >= 0) {
+                    if (!blink && (p.alive || t - p.deadSince < 1600)) drawCharacter(p, t, f.origin.y)
+                } else if (p.alive && !blink) drawAvatar(p, t)
                 fx.ring(V3(p.world.x, f.origin.y + 0.01f, p.world.z), 0.35f, 0.025f,
                     if (p.alive) g.colorOf(p) else 0x808080, if (p.alive) 0.9f else 0.4f, camPos)
 
-                val head = p.world + V3(0f, 0.5f, 0f)
+                val head = p.world + V3(0f, if (p.model >= 0) 0.32f else 0.5f, 0f)
                 project(head)?.let { (sx, sy) ->
                     newLabels.add(Label(sx, sy, p.name, g.colorOf(p), p.hp, p.alive, p.respawnLeft, (p.world - camPos).len()))
                 }
@@ -345,6 +356,44 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         mesh.draw(shader)
     }
 
+    /** شخصية ثري دي (ناس/زومبي) مع مشية وميلان وسقوط عند الإقصاء. */
+    private fun drawCharacter(p: RemotePlayer, t: Long, floorY: Float) {
+        val h = if (p.zombie) Rules.ZOMBIE_H else Rules.PERSON_H
+        val ts = t / 1000.0
+        val walk = p.moveAmt
+        val bob = (kotlin.math.abs(sin(ts * (if (p.zombie) 5.0 else 8.0) + p.color)) * 0.035 * walk).toFloat()
+        val sway = (sin(ts * (if (p.zombie) 2.5 else 4.0) + p.color) * (if (p.zombie) 6.0 else 3.0) * (0.4 + walk)).toFloat()
+        val lean = if (p.zombie) 9f else 2f * walk
+        val fall = if (p.deadSince > 0) clamp01((t - p.deadSince) / 450f) else 0f
+        val sink = if (p.deadSince > 0) clamp01((t - p.deadSince - 900) / 700f) * 0.5f else 0f
+        Matrix.setIdentityM(model, 0)
+        Matrix.translateM(model, 0, p.world.x, floorY + bob - sink, p.world.z)
+        Matrix.rotateM(model, 0, p.worldYaw, 0f, 1f, 0f)
+        Matrix.rotateM(model, 0, sway, 0f, 0f, 1f)
+        Matrix.rotateM(model, 0, lean - fall * 88f, 1f, 0f, 0f)
+        Matrix.scaleM(model, 0, h, h, h)
+        Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+        shader.end()
+        val ok = chars.draw(p.model, mvp, model, light, p.flash * 0.6f, game?.colorOf(p) ?: 0xFFFFFF, 0f)
+        shader.begin()
+        if (!ok) { drawAvatar(p, t); return }
+        // سلاح الناس بيدهم
+        if (p.alive && !p.zombie) weaponMeshes.getOrNull(p.weapon)?.let { wm ->
+            Matrix.setIdentityM(model, 0)
+            Matrix.translateM(model, 0, p.world.x, p.world.y, p.world.z)
+            Matrix.rotateM(model, 0, p.worldYaw, 0f, 1f, 0f)
+            Matrix.translateM(model, 0, Game.BOT_GUN.x, Game.BOT_GUN.y, Game.BOT_GUN.z)
+            Matrix.scaleM(model, 0, Game.GUN_SCALE, Game.GUN_SCALE, Game.GUN_SCALE)
+            Matrix.multiplyMM(mvp, 0, vp, 0, model, 0)
+            GLES20.glUniformMatrix4fv(shader.uMvp, 1, false, mvp, 0)
+            GLES20.glUniformMatrix4fv(shader.uModel, 1, false, model, 0)
+            GLES20.glUniform1f(shader.uAlpha, 1f)
+            GLES20.glUniform1f(shader.uFlash, 0f)
+            GLES20.glUniform3f(shader.uTint, light, light, light)
+            wm.draw(shader)
+        }
+    }
+
     private fun drawAvatar(p: RemotePlayer, t: Long) {
         val bob = sin(t / 1000.0 * 3.0 + p.color).toFloat() * 0.015f
         Matrix.setIdentityM(model, 0)
@@ -378,8 +427,10 @@ class GameRenderer(private val ctx: Context, private val rotation: () -> Int) : 
         var target: RemotePlayer? = null
         for (p in g.players.values) {
             if (!p.hasPose || !p.alive || !p.anchored) continue
-            val th = ray.hitSphere(p.world, 0.26f)
-            val tb = ray.hitCapsule(p.world + V3(0f, -0.42f, 0f), p.world + V3(0f, -0.98f, 0f), 0.33f)
+            val floor = game?.frame?.origin?.y ?: (p.world.y - 1.5f)
+            val th = ray.hitSphere(p.world, if (p.model >= 0) 0.2f else 0.26f)
+            val tb = if (p.model >= 0) ray.hitCapsule(p.world + V3(0f, -0.25f, 0f), V3(p.world.x, floor + 0.3f, p.world.z), 0.3f)
+                     else ray.hitCapsule(p.world + V3(0f, -0.42f, 0f), p.world + V3(0f, -0.98f, 0f), 0.33f)
             val tt = listOfNotNull(th, tb).minOrNull() ?: continue
             if (tt < best) { best = tt; target = p }
         }
