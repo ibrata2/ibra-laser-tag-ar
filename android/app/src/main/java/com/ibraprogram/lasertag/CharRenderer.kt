@@ -17,11 +17,16 @@ class CharRenderer(private val ctx: Context) {
     private val failed = HashSet<Int>()
     private var program = 0
     private var aPos = 0; private var aNor = 0; private var aUv = 0
-    var uMvp = 0; private set
-    var uModel = 0; private set
-    var uLight = 0; private set
-    var uFlash = 0; private set
-    var uTint = 0; private set
+    var uMvp = 0
+        private set
+    var uModel = 0
+        private set
+    var uLight = 0
+        private set
+    var uFlash = 0
+        private set
+    var uTint = 0
+        private set
     private var uTex = 0
 
     fun init() {
